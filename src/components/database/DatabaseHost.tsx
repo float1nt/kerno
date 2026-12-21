@@ -1,0 +1,804 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  Filter,
+  Link2,
+  Plus,
+  Undo2,
+  Zap,
+} from 'lucide-react';
+import { v7 as uuidv7 } from 'uuid';
+import { generateKeyBetween } from 'fractional-indexing';
+import type {
+  BoardQueryResult,
+  DatabaseView,
+  FilterNode,
+  HydratedRow,
+  MutationOp,
+  PropertyDef,
+  PropertyValueInput,
+  PropType,
+  SortRule,
+  ViewQueryResult,
+} from '../../../shared/types';
+import { apiClient } from '../../api/client';
+import { useWorkspaceStore } from '../../store/workspaceStore';
+import { ViewTabsBar } from './ViewTabsBar';
+import { FilterBuilder } from './FilterBuilder';
+import { PropertySchemaModal } from './PropertySchemaModal';
+import { TableView } from './views/TableView';
+import { BoardView } from './views/BoardView';
+import { buildUtcMonthGrid, CalendarView } from './views/CalendarView';
+
+export type DatabaseHostMode = 'page' | 'inline' | 'linked';
+
+interface DatabaseHostProps {
+  dbId: string;
+  mode?: DatabaseHostMode;
+  initialViewId?: string | null;
+  onActiveViewChange?: (viewId: string) => void;
+}
+
+function countFilterRules(filter: FilterNode | null | undefined): number {
+  if (!filter) return 0;
+  if (filter.kind === 'rule') return 1;
+  return filter.children.reduce((acc, c) => acc + countFilterRules(c), 0);
+}
+
+export function DatabaseHost({
+  dbId,
+  mode = 'page',
+  initialViewId = null,
+  onActiveViewChange,
+}: DatabaseHostProps) {
+  const selectItem = useWorkspaceStore((s) => s.selectItem);
+  const updatePageMeta = useWorkspaceStore((s) => s.updatePageMeta);
+  const bumpDbVersion = useWorkspaceStore((s) => s.bumpDbVersion);
+  const dbVersion = useWorkspaceStore((s) => s.dbVersionMap[dbId] ?? 0);
+
+  const [tableData, setTableData] = useState<ViewQueryResult | null>(null);
+  const [boardData, setBoardData] = useState<BoardQueryResult | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [notFound, setNotFound] = useState(false);
+
+  const [activeViewId, setActiveViewId] = useState<string>(initialViewId ?? '');
+  const [views, setViews] = useState<DatabaseView[]>([]);
+  const [propertyDefs, setPropertyDefs] = useState<PropertyDef[]>([]);
+  const [dbTitle, setDbTitle] = useState('');
+  const [dbIcon, setDbIcon] = useState('🗂️');
+  const [collapsed, setCollapsed] = useState(false);
+
+  // 当前视图投影状态（持久化到 database_views.config）
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [undoStack, setUndoStack] = useState<string[]>([]);
+  const [schemaModal, setSchemaModal] = useState<{ open: boolean; editing: PropertyDef | null }>({
+    open: false,
+    editing: null,
+  });
+
+  // 日历月份状态（UTC）
+  const nowUtc = new Date();
+  const [calYear, setCalYear] = useState(nowUtc.getUTCFullYear());
+  const [calMonth, setCalMonth] = useState(nowUtc.getUTCMonth());
+
+  // 视图配置防抖落盘：按闭包捕获的 viewSnapshot 写入，防切换 Tab 串写
+  const pendingViewSaveRef = useRef<{ timer: number; snapshot: DatabaseView } | null>(null);
+
+  const flushPendingViewSave = useCallback(async () => {
+    const pending = pendingViewSaveRef.current;
+    if (!pending) return;
+    window.clearTimeout(pending.timer);
+    pendingViewSaveRef.current = null;
+    const v = pending.snapshot;
+    await apiClient.applyOps(
+      [
+        {
+          op: 'upsert_view',
+          id: v.id,
+          db_id: v.db_id,
+          name: v.name,
+          view_type: v.view_type,
+          config: v.config,
+          rank: v.rank,
+        },
+      ],
+      false,
+    );
+  }, []);
+
+  const scheduleSaveView = useCallback((snapshot: DatabaseView) => {
+    if (pendingViewSaveRef.current) {
+      window.clearTimeout(pendingViewSaveRef.current.timer);
+    }
+    const timer = window.setTimeout(() => {
+      pendingViewSaveRef.current = null;
+      void apiClient.applyOps(
+        [
+          {
+            op: 'upsert_view',
+            id: snapshot.id,
+            db_id: snapshot.db_id,
+            name: snapshot.name,
+            view_type: snapshot.view_type,
+            config: snapshot.config,
+            rank: snapshot.rank,
+          },
+        ],
+        false,
+      );
+    }, 250);
+    pendingViewSaveRef.current = { timer, snapshot };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      void flushPendingViewSave();
+    };
+  }, [flushPendingViewSave]);
+
+  const activeView = views.find((v) => v.id === activeViewId) ?? views[0] ?? null;
+  const activeFilter = activeView?.config.filter ?? null;
+  const activeSorts = activeView?.config.sorts ?? [];
+
+  const selectProps = propertyDefs.filter((p) => p.prop_type === 'select');
+  const dateProps = propertyDefs.filter((p) => p.prop_type === 'date');
+  const resolvedGroupPropId =
+    activeView?.config.group_by && selectProps.some((p) => p.id === activeView.config.group_by)
+      ? activeView.config.group_by
+      : (selectProps[0]?.id ?? '');
+  const resolvedDatePropId =
+    activeView?.config.date_prop_id && dateProps.some((p) => p.id === activeView.config.date_prop_id)
+      ? activeView.config.date_prop_id
+      : (dateProps[0]?.id ?? '');
+
+  /** 拉取当前视图数据（支持新建中 404 短退避重试，防 /内嵌数据库 挂载竞态） */
+  const fetchData = useCallback(
+    async (retryCount = 0) => {
+      try {
+        setNotFound(false);
+
+        // 1. 先查出元数据与初始视图（或在已有 activeView 时按视图类型精准查询）
+        const curViewType = activeView?.view_type ?? 'table';
+
+        if (curViewType === 'board' && resolvedGroupPropId) {
+          const res = await apiClient.queryBoardView({
+            db_id: dbId,
+            group_prop_id: resolvedGroupPropId,
+            filter: activeFilter,
+            sorts: activeSorts,
+            per_column_limit: 30,
+          });
+          setBoardData(res);
+          setTableData(null);
+          setViews(res.views);
+          setPropertyDefs(res.property_defs);
+          setDbTitle(String((res.db.content as { title?: string }).title || res.db.plain_text || ''));
+          setDbIcon(String((res.db.content as { icon?: string }).icon || '🗂️'));
+          if (!activeViewId && res.views[0]) setActiveViewId(res.views[0].id);
+          setLoading(false);
+          return;
+        }
+
+        // Calendar 视图自动拼合 DateOverlap 区间条件
+        let effectiveFilter = activeFilter;
+        if (curViewType === 'calendar' && resolvedDatePropId) {
+          const { gridStartMs, gridEndMs } = buildUtcMonthGrid(calYear, calMonth);
+          const rangeRule: FilterNode = {
+            kind: 'rule',
+            rule: {
+              prop_id: resolvedDatePropId,
+              op: 'date_overlap',
+              value: { start: gridStartMs, end: gridEndMs },
+            },
+          };
+          effectiveFilter = activeFilter
+            ? { kind: 'group', op: 'and', children: [activeFilter, rangeRule] }
+            : rangeRule;
+        }
+
+        const res = await apiClient.queryDatabaseView({
+          db_id: dbId,
+          filter: effectiveFilter,
+          sorts: activeSorts,
+          limit: curViewType === 'calendar' ? 300 : 100,
+          offset: 0,
+        });
+
+        setTableData(res);
+        setBoardData(null);
+        setViews(res.views);
+        setPropertyDefs(res.property_defs);
+        setDbTitle(String((res.db.content as { title?: string }).title || res.db.plain_text || ''));
+        setDbIcon(String((res.db.content as { icon?: string }).icon || '🗂️'));
+
+        if ((!activeViewId || !res.views.some((v) => v.id === activeViewId)) && res.views[0]) {
+          setActiveViewId(res.views[0].id);
+        }
+        setLoading(false);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('Database not found') && retryCount < 4) {
+          window.setTimeout(() => void fetchData(retryCount + 1), 180);
+          return;
+        }
+        if (msg.includes('Database not found')) {
+          setNotFound(true);
+        }
+        setLoading(false);
+      }
+    },
+    [
+      dbId,
+      activeView?.id,
+      activeView?.view_type,
+      activeFilter,
+      activeSorts,
+      resolvedGroupPropId,
+      resolvedDatePropId,
+      calYear,
+      calMonth,
+      activeViewId,
+    ],
+  );
+
+  useEffect(() => {
+    void fetchData(0);
+  }, [fetchData, dbVersion]);
+
+  const mutateDb = async (ops: MutationOp[], pushUndo = true) => {
+    const res = await apiClient.applyOps(ops, pushUndo);
+    if (pushUndo) {
+      setUndoStack((prev) => [...prev.slice(-19), res.tx_id]);
+    }
+    bumpDbVersion(dbId);
+  };
+
+  const handleUndo = async () => {
+    const lastTx = undoStack[undoStack.length - 1];
+    if (!lastTx) return;
+    await apiClient.undoTx(lastTx);
+    setUndoStack((prev) => prev.slice(0, -1));
+    bumpDbVersion(dbId);
+  };
+
+  const updateActiveViewConfig = (patch: Partial<DatabaseView['config']>) => {
+    if (!activeView) return;
+    const updated: DatabaseView = {
+      ...activeView,
+      config: { ...activeView.config, ...patch },
+    };
+    setViews((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
+    scheduleSaveView(updated);
+  };
+
+  const handleSelectView = async (viewId: string) => {
+    if (viewId === activeViewId) return;
+    await flushPendingViewSave();
+    setActiveViewId(viewId);
+    onActiveViewChange?.(viewId);
+  };
+
+  const handleCreateView = async (viewType: 'table' | 'board' | 'calendar') => {
+    await flushPendingViewSave();
+    const sorted = [...views].sort((a, b) => (a.rank < b.rank ? -1 : 1));
+    const lastRank = sorted.length > 0 ? sorted[sorted.length - 1].rank : null;
+    const newId = uuidv7();
+    const labelMap = { table: '表格视图', board: '看板视图', calendar: '日历视图' };
+    const config: Record<string, unknown> = { sorts: [] };
+    if (viewType === 'board' && selectProps[0]) config.group_by = selectProps[0].id;
+    if (viewType === 'calendar' && dateProps[0]) config.date_prop_id = dateProps[0].id;
+
+    await apiClient.applyOps(
+      [
+        {
+          op: 'upsert_view',
+          id: newId,
+          db_id: dbId,
+          name: labelMap[viewType],
+          view_type: viewType,
+          config,
+          rank: generateKeyBetween(lastRank, null),
+        },
+      ],
+      false,
+    );
+    setActiveViewId(newId);
+    onActiveViewChange?.(newId);
+    bumpDbVersion(dbId);
+  };
+
+  const handleRenameView = async (view: DatabaseView, newName: string) => {
+    const updated = { ...view, name: newName };
+    setViews((prev) => prev.map((v) => (v.id === view.id ? updated : v)));
+    await apiClient.applyOps(
+      [
+        {
+          op: 'upsert_view',
+          id: view.id,
+          db_id: view.db_id,
+          name: newName,
+          view_type: view.view_type,
+          config: view.config,
+          rank: view.rank,
+        },
+      ],
+      false,
+    );
+  };
+
+  const handleDeleteView = async (viewId: string) => {
+    if (views.length <= 1) return;
+    await flushPendingViewSave();
+    await apiClient.applyOps([{ op: 'delete_view', id: viewId }], false);
+    const remaining = views.filter((v) => v.id !== viewId);
+    if (remaining[0]) {
+      setActiveViewId(remaining[0].id);
+      onActiveViewChange?.(remaining[0].id);
+    }
+    bumpDbVersion(dbId);
+  };
+
+  const handleAddRow = async (initialProp?: { prop_id: string; value: PropertyValueInput }, rank?: string) => {
+    const existingRanks = (tableData?.rows ?? []).map((r) => r.block.rank).sort();
+    const finalRank =
+      rank ?? generateKeyBetween(existingRanks.length > 0 ? existingRanks[existingRanks.length - 1] : null, null);
+    const rowId = uuidv7();
+    const ops: MutationOp[] = [
+      {
+        op: 'upsert_block',
+        id: rowId,
+        parent_id: dbId,
+        page_id: dbId,
+        type: 'page',
+        rank: finalRank,
+        content: { title: '新建记录', icon: '📄' },
+        plain_text: '新建记录',
+        mentions: [],
+      },
+    ];
+    if (initialProp) {
+      ops.push({
+        op: 'set_property_value',
+        block_id: rowId,
+        db_id: dbId,
+        prop_id: initialProp.prop_id,
+        value: initialProp.value,
+      });
+    }
+    await mutateDb(ops, true);
+  };
+
+  const handleSaveProperty = async (prop: {
+    id: string;
+    name: string;
+    prop_type: PropType;
+    config: Record<string, unknown>;
+    rank: string;
+  }) => {
+    await mutateDb(
+      [
+        {
+          op: 'upsert_property_def',
+          id: prop.id,
+          db_id: dbId,
+          name: prop.name,
+          prop_type: prop.prop_type,
+          config: prop.config,
+          rank: prop.rank,
+        },
+      ],
+      false,
+    );
+  };
+
+  const handleDeleteProperty = async (propId: string) => {
+    // 删列级联清除该列数据，不可撤销，故 pushUndo = false
+    await mutateDb([{ op: 'delete_property_def', id: propId }], false);
+  };
+
+  const handleQuickCreateSelectProp = async () => {
+    const propId = `p_${uuidv7()}`;
+    const lastRank = propertyDefs.length > 0 ? propertyDefs[propertyDefs.length - 1].rank : null;
+    await handleSaveProperty({
+      id: propId,
+      name: '状态',
+      prop_type: 'select',
+      config: {
+        options: [
+          { id: `opt_${uuidv7().slice(-8)}`, label: '待办', color: '#e5e7eb' },
+          { id: `opt_${uuidv7().slice(-8)}`, label: '进行中', color: '#dbeafe' },
+          { id: `opt_${uuidv7().slice(-8)}`, label: '已完成', color: '#dcfce7' },
+        ],
+      },
+      rank: generateKeyBetween(lastRank, null),
+    });
+    updateActiveViewConfig({ group_by: propId });
+  };
+
+  const handleQuickCreateDateProp = async () => {
+    const propId = `p_${uuidv7()}`;
+    const lastRank = propertyDefs.length > 0 ? propertyDefs[propertyDefs.length - 1].rank : null;
+    await handleSaveProperty({
+      id: propId,
+      name: '日期',
+      prop_type: 'date',
+      config: {},
+      rank: generateKeyBetween(lastRank, null),
+    });
+    updateActiveViewConfig({ date_prop_id: propId });
+  };
+
+  const toggleSort = (propId: string) => {
+    const existing = activeSorts.find((s) => s.prop_id === propId);
+    let next: SortRule[];
+    if (!existing) next = [{ prop_id: propId, dir: 'asc' }];
+    else if (existing.dir === 'asc') next = [{ prop_id: propId, dir: 'desc' }];
+    else next = [];
+    updateActiveViewConfig({ sorts: next });
+  };
+
+  if (notFound) {
+    return (
+      <div className="db-inline-missing">
+        <span>⚠️ 源数据库已删除或移入回收站</span>
+      </div>
+    );
+  }
+
+  if (loading && !tableData && !boardData) {
+    return <div className="db-loading-box">正在加载数据库视图...</div>;
+  }
+
+  const dbBlock = tableData?.db ?? boardData?.db;
+  const queryMs = tableData?.query_ms ?? boardData?.query_ms ?? 0;
+  const totalCount =
+    tableData?.total ?? boardData?.columns.reduce((sum, c) => sum + c.total, 0) ?? 0;
+  const shownCount =
+    tableData?.rows.length ?? boardData?.columns.reduce((sum, c) => sum + c.rows.length, 0) ?? 0;
+  const filterRuleCount = countFilterRules(activeFilter);
+
+  const isEmbedded = mode === 'inline' || mode === 'linked';
+
+  const body = (
+    <div className={isEmbedded ? 'db-embedded-shell' : 'db-container'}>
+      {/* 头部标题区 */}
+      {isEmbedded ? (
+        <div className="db-embedded-header">
+          <button
+            type="button"
+            className="db-collapse-btn"
+            onClick={() => setCollapsed((v) => !v)}
+            title={collapsed ? '展开数据库' : '折叠数据库'}
+          >
+            {collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+          </button>
+          <span className="db-embedded-icon">{dbIcon}</span>
+          {mode === 'linked' && (
+            <span className="linked-view-tag" title="关联视图：与源数据库实时同步">
+              <Link2 size={11} /> 关联视图
+            </span>
+          )}
+          <input
+            className="db-embedded-title"
+            value={dbTitle}
+            readOnly={mode === 'linked'}
+            onChange={(e) => {
+              const v = e.target.value;
+              setDbTitle(v);
+              void updatePageMeta(dbId, v, dbIcon);
+            }}
+            onBlur={() => {
+              if (!dbBlock || mode === 'linked') return;
+              void apiClient.applyOps(
+                [
+                  {
+                    op: 'upsert_block',
+                    id: dbBlock.id,
+                    parent_id: dbBlock.parent_id,
+                    page_id: dbBlock.page_id,
+                    type: 'database',
+                    rank: dbBlock.rank,
+                    content: { ...dbBlock.content, title: dbTitle || '未命名数据库' },
+                    plain_text: dbTitle || '未命名数据库',
+                    mentions: [],
+                  },
+                ],
+                false,
+              );
+            }}
+          />
+          <button
+            type="button"
+            className="subtle-btn"
+            title="全页打开此数据库"
+            onClick={() => void selectItem(dbId, 'database')}
+          >
+            <ExternalLink size={12} /> 全页打开
+          </button>
+        </div>
+      ) : (
+        <div className="page-header" style={{ marginBottom: 12 }}>
+          <div className="db-title-row">
+            <span className="page-icon-btn" style={{ cursor: 'default' }}>
+              {dbIcon}
+            </span>
+            <input
+              className="page-title-input"
+              value={dbTitle}
+              onChange={(e) => {
+                const v = e.target.value;
+                setDbTitle(v);
+                void updatePageMeta(dbId, v, dbIcon);
+              }}
+              onBlur={() => {
+                if (!dbBlock) return;
+                void apiClient.applyOps(
+                  [
+                    {
+                      op: 'upsert_block',
+                      id: dbBlock.id,
+                      parent_id: dbBlock.parent_id,
+                      page_id: dbBlock.page_id,
+                      type: 'database',
+                      rank: dbBlock.rank,
+                      content: { ...dbBlock.content, title: dbTitle || '未命名数据库' },
+                      plain_text: dbTitle || '未命名数据库',
+                      mentions: [],
+                    },
+                  ],
+                  false,
+                );
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {!collapsed && (
+        <>
+          {/* 多视图 Tab + 工具栏 */}
+          <div className="db-controls-bar">
+            <ViewTabsBar
+              views={views}
+              activeViewId={activeView?.id ?? ''}
+              onSelect={(id) => void handleSelectView(id)}
+              onCreate={handleCreateView}
+              onRename={handleRenameView}
+              onDelete={handleDeleteView}
+            />
+
+            <div className="db-toolbar-right">
+              {/* Board 分组列选择 / Calendar 日期列选择 */}
+              {activeView?.view_type === 'board' && selectProps.length > 1 && (
+                <select
+                  className="db-select-filter"
+                  title="看板分组字段"
+                  value={resolvedGroupPropId}
+                  onChange={(e) => updateActiveViewConfig({ group_by: e.target.value })}
+                >
+                  {selectProps.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      按「{p.name}」分组
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {activeView?.view_type === 'calendar' && dateProps.length > 1 && (
+                <select
+                  className="db-select-filter"
+                  title="日历日期字段"
+                  value={resolvedDatePropId}
+                  onChange={(e) => updateActiveViewConfig({ date_prop_id: e.target.value })}
+                >
+                  {dateProps.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      按「{p.name}」排期
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <button
+                type="button"
+                className={`subtle-btn ${filterOpen || filterRuleCount > 0 ? 'btn-active' : ''}`}
+                onClick={() => setFilterOpen((v) => !v)}
+              >
+                <Filter size={13} /> 筛选{filterRuleCount > 0 ? ` (${filterRuleCount})` : ''}
+              </button>
+
+              {activeSorts.length > 0 && (
+                <button
+                  type="button"
+                  className="subtle-btn btn-active"
+                  title="点击清除当前排序"
+                  onClick={() => updateActiveViewConfig({ sorts: [] })}
+                >
+                  清除排序
+                </button>
+              )}
+
+              <span className="query-perf-badge" title="两阶段参数化 SQL 实测耗时">
+                <Zap size={12} /> {shownCount}/{totalCount} 条 · {queryMs} ms
+              </span>
+
+              <button
+                type="button"
+                className="subtle-btn"
+                disabled={undoStack.length === 0}
+                onClick={() => void handleUndo()}
+                title="基于 op_log 事务回滚最近一次修改"
+              >
+                <Undo2 size={13} /> 撤销 ({undoStack.length})
+              </button>
+
+              <button
+                type="button"
+                className="subtle-btn"
+                onClick={() => setSchemaModal({ open: true, editing: null })}
+              >
+                <Plus size={13} /> 加列
+              </button>
+
+              <button type="button" className="primary-btn" onClick={() => void handleAddRow()}>
+                <Plus size={13} /> 新建行
+              </button>
+            </div>
+          </div>
+
+          {/* 可视化多条件筛选栏 */}
+          {filterOpen && (
+            <FilterBuilder
+              propertyDefs={propertyDefs}
+              filter={activeFilter}
+              onChange={(nextFilter) => updateActiveViewConfig({ filter: nextFilter })}
+            />
+          )}
+
+          {/* 视图内容投影区 */}
+          {activeView?.view_type === 'board' ? (
+            !resolvedGroupPropId ? (
+              <div className="view-empty-guide">
+                <p>看板视图需要至少一个「单选 (Select)」列用于分组。</p>
+                <button
+                  type="button"
+                  className="primary-btn"
+                  onClick={() => void handleQuickCreateSelectProp()}
+                >
+                  <Plus size={14} /> 一键创建默认「状态」列
+                </button>
+              </div>
+            ) : (
+              <BoardView
+                columns={boardData?.columns ?? []}
+                propertyDefs={propertyDefs}
+                groupPropId={resolvedGroupPropId}
+                sorts={activeSorts}
+                onMoveCard={async (blockId, targetOptionId, newRank) => {
+                  const ops: MutationOp[] = [
+                    {
+                      op: 'set_property_value',
+                      block_id: blockId,
+                      db_id: dbId,
+                      prop_id: resolvedGroupPropId,
+                      value: targetOptionId
+                        ? { kind: 'text', val: targetOptionId }
+                        : { kind: 'empty' },
+                    },
+                  ];
+                  if (newRank) {
+                    ops.push({
+                      op: 'move_block',
+                      id: blockId,
+                      new_parent_id: dbId,
+                      new_page_id: dbId,
+                      new_rank: newRank,
+                    });
+                  }
+                  await mutateDb(ops, true);
+                }}
+                onAddCardInColumn={async (targetOptionId, rank) => {
+                  await handleAddRow(
+                    targetOptionId
+                      ? {
+                          prop_id: resolvedGroupPropId,
+                          value: { kind: 'text', val: targetOptionId },
+                        }
+                      : undefined,
+                    rank,
+                  );
+                }}
+                onDeleteRow={(id) => void mutateDb([{ op: 'soft_delete_block', id }], true)}
+              />
+            )
+          ) : activeView?.view_type === 'calendar' ? (
+            !resolvedDatePropId ? (
+              <div className="view-empty-guide">
+                <p>日历视图需要至少一个「日期 (Date)」列。</p>
+                <button
+                  type="button"
+                  className="primary-btn"
+                  onClick={() => void handleQuickCreateDateProp()}
+                >
+                  <Plus size={14} /> 一键创建「日期」列
+                </button>
+              </div>
+            ) : (
+              <CalendarView
+                year={calYear}
+                monthIndex={calMonth}
+                datePropId={resolvedDatePropId}
+                rows={tableData?.rows ?? []}
+                onChangeMonth={(y, m) => {
+                  setCalYear(y);
+                  setCalMonth(m);
+                }}
+                onAddEventOnDate={async (utcMs) => {
+                  await handleAddRow({
+                    prop_id: resolvedDatePropId,
+                    value: { kind: 'date', val: { start_ms: utcMs, end_ms: utcMs } },
+                  });
+                }}
+              />
+            )
+          ) : (
+            <TableView
+              propertyDefs={propertyDefs}
+              rows={tableData?.rows ?? []}
+              sorts={activeSorts}
+              onToggleSort={toggleSort}
+              onUpdateRowTitle={(row: HydratedRow, newTitle: string) =>
+                void mutateDb(
+                  [
+                    {
+                      op: 'upsert_block',
+                      id: row.block.id,
+                      parent_id: row.block.parent_id,
+                      page_id: row.block.page_id,
+                      type: 'page',
+                      rank: row.block.rank,
+                      content: { ...row.block.content, title: newTitle },
+                      plain_text: newTitle,
+                      mentions: [],
+                    },
+                  ],
+                  true,
+                )
+              }
+              onUpdateCell={(blockId, propId, val) =>
+                void mutateDb(
+                  [{ op: 'set_property_value', block_id: blockId, db_id: dbId, prop_id: propId, value: val }],
+                  true,
+                )
+              }
+              onUpdateRelations={(blockId, propId, targets) =>
+                void mutateDb(
+                  [{ op: 'set_relation_links', source_id: blockId, prop_id: propId, targets }],
+                  true,
+                )
+              }
+              onDeleteRow={(id) => void mutateDb([{ op: 'soft_delete_block', id }], true)}
+              onAddProperty={() => setSchemaModal({ open: true, editing: null })}
+              onEditProperty={(prop) => setSchemaModal({ open: true, editing: prop })}
+            />
+          )}
+        </>
+      )}
+
+      {schemaModal.open && (
+        <PropertySchemaModal
+          dbId={dbId}
+          existingProps={propertyDefs}
+          editingProp={schemaModal.editing}
+          onClose={() => setSchemaModal({ open: false, editing: null })}
+          onSave={handleSaveProperty}
+          onDelete={handleDeleteProperty}
+        />
+      )}
+    </div>
+  );
+
+  return isEmbedded ? body : <div className="page-scroll">{body}</div>;
+}

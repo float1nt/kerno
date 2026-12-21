@@ -1,0 +1,8 @@
+node_modules/
+dist/
+data/
+src-tauri/target/
+.DS_Store
+*.db
+*.db-wal
+*.db-shm

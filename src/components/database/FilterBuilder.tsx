@@ -1,0 +1,353 @@
+import { Plus, Trash2 } from 'lucide-react';
+import type {
+  FilterNode,
+  FilterOp,
+  FilterRule,
+  LogicalOp,
+  PropertyDef,
+  PropType,
+} from '../../../shared/types';
+import { msToUtcDateStr, utcDateStrToMs } from './PropertyCell';
+
+interface FilterBuilderProps {
+  propertyDefs: PropertyDef[];
+  filter: FilterNode | null | undefined;
+  onChange: (next: FilterNode | null) => void;
+}
+
+function getOpsForType(ptype: PropType | '$title'): Array<{ op: FilterOp; label: string; needsValue: boolean }> {
+  if (ptype === '$title' || ptype === 'text' || ptype === 'url') {
+    return [
+      { op: 'contains', label: '包含', needsValue: true },
+      { op: 'not_contains', label: '不包含', needsValue: true },
+      { op: 'eq', label: '等于', needsValue: true },
+      { op: 'is_empty', label: '为空', needsValue: false },
+      { op: 'is_not_empty', label: '不为空', needsValue: false },
+    ];
+  }
+  if (ptype === 'number') {
+    return [
+      { op: 'eq', label: '=', needsValue: true },
+      { op: 'neq', label: '≠', needsValue: true },
+      { op: 'gt', label: '>', needsValue: true },
+      { op: 'gte', label: '≥', needsValue: true },
+      { op: 'lt', label: '<', needsValue: true },
+      { op: 'lte', label: '≤', needsValue: true },
+      { op: 'is_empty', label: '为空', needsValue: false },
+      { op: 'is_not_empty', label: '不为空', needsValue: false },
+    ];
+  }
+  if (ptype === 'select') {
+    return [
+      { op: 'eq', label: '是', needsValue: true },
+      { op: 'neq', label: '不是', needsValue: true },
+      { op: 'is_empty', label: '为空', needsValue: false },
+      { op: 'is_not_empty', label: '不为空', needsValue: false },
+    ];
+  }
+  if (ptype === 'multi_select') {
+    return [
+      { op: 'has_any', label: '包含任一', needsValue: true },
+      { op: 'has_all', label: '同时包含', needsValue: true },
+      { op: 'is_empty', label: '为空', needsValue: false },
+      { op: 'is_not_empty', label: '不为空', needsValue: false },
+    ];
+  }
+  if (ptype === 'checkbox') {
+    return [{ op: 'eq', label: '为', needsValue: true }];
+  }
+  if (ptype === 'date') {
+    return [
+      { op: 'between', label: '区间内', needsValue: true },
+      { op: 'is_empty', label: '为空', needsValue: false },
+      { op: 'is_not_empty', label: '不为空', needsValue: false },
+    ];
+  }
+  if (ptype === 'relation') {
+    return [
+      { op: 'is_not_empty', label: '已关联', needsValue: false },
+      { op: 'is_empty', label: '未关联', needsValue: false },
+    ];
+  }
+  return [{ op: 'is_not_empty', label: '不为空', needsValue: false }];
+}
+
+function normalizeGroup(filter: FilterNode | null | undefined): { op: LogicalOp; rules: FilterRule[] } {
+  if (!filter) return { op: 'and', rules: [] };
+  if (filter.kind === 'rule') return { op: 'and', rules: [filter.rule] };
+  const rules: FilterRule[] = [];
+  for (const child of filter.children) {
+    if (child.kind === 'rule') rules.push(child.rule);
+  }
+  return { op: filter.op, rules };
+}
+
+function defaultRuleFor(propId: string, propDefs: PropertyDef[]): FilterRule {
+  if (propId === '$title') return { prop_id: '$title', op: 'contains', value: '' };
+  const def = propDefs.find((p) => p.id === propId);
+  const ptype = def?.prop_type ?? 'text';
+  if (ptype === 'select') {
+    return { prop_id: propId, op: 'eq', value: def?.config.options?.[0]?.id ?? '' };
+  }
+  if (ptype === 'multi_select') {
+    const first = def?.config.options?.[0]?.id;
+    return { prop_id: propId, op: 'has_any', value: first ? [first] : [] };
+  }
+  if (ptype === 'checkbox') {
+    return { prop_id: propId, op: 'eq', value: true };
+  }
+  if (ptype === 'number') {
+    return { prop_id: propId, op: 'gte', value: 0 };
+  }
+  if (ptype === 'date') {
+    const today = utcDateStrToMs(new Date().toISOString().slice(0, 10));
+    return { prop_id: propId, op: 'between', value: { start: today, end: today + 7 * 86400_000 } };
+  }
+  if (ptype === 'relation') {
+    return { prop_id: propId, op: 'is_not_empty' };
+  }
+  return { prop_id: propId, op: 'contains', value: '' };
+}
+
+export function FilterBuilder({ propertyDefs, filter, onChange }: FilterBuilderProps) {
+  const { op: logicalOp, rules } = normalizeGroup(filter);
+
+  const emit = (nextOp: LogicalOp, nextRules: FilterRule[]) => {
+    if (nextRules.length === 0) {
+      onChange(null);
+      return;
+    }
+    onChange({
+      kind: 'group',
+      op: nextOp,
+      children: nextRules.map((rule) => ({ kind: 'rule', rule })),
+    });
+  };
+
+  const addRule = () => {
+    emit(logicalOp, [...rules, defaultRuleFor('$title', propertyDefs)]);
+  };
+
+  const updateRule = (idx: number, patch: FilterRule) => {
+    emit(
+      logicalOp,
+      rules.map((r, i) => (i === idx ? patch : r)),
+    );
+  };
+
+  const removeRule = (idx: number) => {
+    emit(
+      logicalOp,
+      rules.filter((_, i) => i !== idx),
+    );
+  };
+
+  return (
+    <div className="filter-builder">
+      {rules.map((rule, idx) => {
+        const def = propertyDefs.find((p) => p.id === rule.prop_id);
+        const ptype: PropType | '$title' = rule.prop_id === '$title' ? '$title' : (def?.prop_type ?? 'text');
+        const ops = getOpsForType(ptype);
+        const curOpMeta = ops.find((o) => o.op === rule.op) ?? ops[0];
+
+        return (
+          <div key={idx} className="filter-rule-row">
+            {idx === 0 ? (
+              <span className="filter-prefix">当</span>
+            ) : (
+              <select
+                className="filter-logic-select"
+                value={logicalOp}
+                onChange={(e) => emit(e.target.value as LogicalOp, rules)}
+              >
+                <option value="and">且 (AND)</option>
+                <option value="or">或 (OR)</option>
+              </select>
+            )}
+
+            <select
+              className="filter-select"
+              value={rule.prop_id}
+              onChange={(e) => updateRule(idx, defaultRuleFor(e.target.value, propertyDefs))}
+            >
+              <option value="$title">标题</option>
+              {propertyDefs.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+
+            <select
+              className="filter-select"
+              value={rule.op}
+              onChange={(e) => {
+                const nextOp = e.target.value as FilterOp;
+                const meta = ops.find((o) => o.op === nextOp);
+                updateRule(idx, {
+                  ...rule,
+                  op: nextOp,
+                  value: meta?.needsValue ? rule.value : null,
+                });
+              }}
+            >
+              {ops.map((o) => (
+                <option key={o.op} value={o.op}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+
+            {curOpMeta.needsValue && (
+              <RuleValueInput
+                ptype={ptype}
+                def={def}
+                rule={rule}
+                onChange={(val) => updateRule(idx, { ...rule, value: val })}
+              />
+            )}
+
+            <button
+              type="button"
+              className="icon-danger-btn"
+              title="移除此筛选条件"
+              onClick={() => removeRule(idx)}
+            >
+              <Trash2 size={13} />
+            </button>
+          </div>
+        );
+      })}
+
+      <div className="filter-builder-footer">
+        <button type="button" className="subtle-btn" onClick={addRule}>
+          <Plus size={13} /> 添加筛选条件
+        </button>
+        {rules.length > 0 && (
+          <button type="button" className="subtle-btn" onClick={() => onChange(null)}>
+            清空全部
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function RuleValueInput({
+  ptype,
+  def,
+  rule,
+  onChange,
+}: {
+  ptype: PropType | '$title';
+  def?: PropertyDef;
+  rule: FilterRule;
+  onChange: (val: FilterRule['value']) => void;
+}) {
+  if (ptype === 'select') {
+    const opts = def?.config.options ?? [];
+    return (
+      <select
+        className="filter-select"
+        value={typeof rule.value === 'string' ? rule.value : ''}
+        onChange={(e) => onChange(e.target.value)}
+      >
+        <option value="">选择选项...</option>
+        {opts.map((o) => (
+          <option key={o.id} value={o.id}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    );
+  }
+
+  if (ptype === 'multi_select') {
+    const opts = def?.config.options ?? [];
+    const selected = new Set(Array.isArray(rule.value) ? rule.value : []);
+    return (
+      <div className="multi-tags">
+        {opts.map((o) => {
+          const active = selected.has(o.id);
+          return (
+            <button
+              key={o.id}
+              type="button"
+              className={`tag-pill ${active ? 'active' : ''}`}
+              style={active ? { backgroundColor: o.color } : undefined}
+              onClick={() => {
+                const next = new Set(selected);
+                if (active) next.delete(o.id);
+                else next.add(o.id);
+                onChange(Array.from(next));
+              }}
+            >
+              {o.label}
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+
+  if (ptype === 'checkbox') {
+    return (
+      <select
+        className="filter-select"
+        value={rule.value === false ? 'false' : 'true'}
+        onChange={(e) => onChange(e.target.value === 'true')}
+      >
+        <option value="true">已勾选</option>
+        <option value="false">未勾选</option>
+      </select>
+    );
+  }
+
+  if (ptype === 'number') {
+    return (
+      <input
+        type="number"
+        className="filter-value-input num"
+        value={typeof rule.value === 'number' ? rule.value : ''}
+        onChange={(e) => onChange(e.target.value === '' ? null : Number(e.target.value))}
+      />
+    );
+  }
+
+  if (ptype === 'date') {
+    const range =
+      rule.value && typeof rule.value === 'object' && 'start' in rule.value
+        ? rule.value
+        : { start: utcDateStrToMs(new Date().toISOString().slice(0, 10)), end: utcDateStrToMs(new Date().toISOString().slice(0, 10)) };
+    return (
+      <div className="cell-date-group">
+        <input
+          type="date"
+          className="filter-value-input"
+          value={msToUtcDateStr(range.start)}
+          onChange={(e) => {
+            if (e.target.value) onChange({ ...range, start: utcDateStrToMs(e.target.value) });
+          }}
+        />
+        <span className="date-sep">~</span>
+        <input
+          type="date"
+          className="filter-value-input"
+          value={msToUtcDateStr(range.end)}
+          onChange={(e) => {
+            if (e.target.value) onChange({ ...range, end: utcDateStrToMs(e.target.value) });
+          }}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <input
+      className="filter-value-input"
+      placeholder="输入筛选值..."
+      value={typeof rule.value === 'string' ? rule.value : ''}
+      onChange={(e) => onChange(e.target.value)}
+    />
+  );
+}

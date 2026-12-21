@@ -1,0 +1,361 @@
+import { create } from 'zustand';
+import { v7 as uuidv7 } from 'uuid';
+import { generateKeyBetween, generateNKeysBetween } from 'fractional-indexing';
+import type { NavItem, TrashItem } from '../../shared/types';
+import { apiClient } from '../api/client';
+import type { SaveStatus } from '../editor/syncController';
+
+export type DropPlacement = 'before' | 'inside' | 'after';
+
+function isDescendantInNav(navItems: NavItem[], ancestorId: string, candidateId: string): boolean {
+  const map = new Map(navItems.map((n) => [n.id, n]));
+  let cur: string | null = candidateId;
+  const guard = new Set<string>();
+  while (cur) {
+    if (cur === ancestorId) return true;
+    if (guard.has(cur)) break;
+    guard.add(cur);
+    cur = map.get(cur)?.nav_parent_id ?? null;
+  }
+  return false;
+}
+
+interface WorkspaceState {
+  navItems: NavItem[];
+  activeId: string | null;
+  activeType: 'page' | 'database';
+  pageReloadKey: number;
+  dbVersionMap: Record<string, number>;
+  trashItems: TrashItem[];
+  searchOpen: boolean;
+  trashOpen: boolean;
+  saveStatus: SaveStatus;
+  lastOpCount: number;
+  toastMessage: string | null;
+  flushHandler: (() => Promise<void>) | null;
+
+  init: () => Promise<void>;
+  refreshNav: () => Promise<void>;
+  refreshTrash: () => Promise<void>;
+  selectItem: (id: string, type?: 'page' | 'database') => Promise<void>;
+  createPage: (parentId?: string | null) => Promise<string>;
+  createDatabase: (parentId?: string | null) => Promise<string>;
+  moveNavItem: (dragId: string, targetId: string | null, placement: DropPlacement) => Promise<void>;
+  deleteItem: (id: string) => Promise<void>;
+  restoreItem: (id: string) => Promise<void>;
+  updatePageMeta: (id: string, title: string, icon: string) => Promise<void>;
+  setSearchOpen: (open: boolean) => void;
+  setTrashOpen: (open: boolean) => void;
+  setSaveStatus: (status: SaveStatus, opCount?: number) => void;
+  bumpDbVersion: (dbId: string) => void;
+  showToast: (msg: string) => void;
+  registerFlushHandler: (fn: (() => Promise<void>) | null) => void;
+  flushActiveEditor: () => Promise<void>;
+}
+
+let toastTimer: number | null = null;
+
+export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
+  navItems: [],
+  activeId: null,
+  activeType: 'page',
+  pageReloadKey: 0,
+  dbVersionMap: {},
+  trashItems: [],
+  searchOpen: false,
+  trashOpen: false,
+  saveStatus: 'saved',
+  lastOpCount: 0,
+  toastMessage: null,
+  flushHandler: null,
+
+  async init() {
+    const navItems = await apiClient.getNavTree();
+    const first = navItems[0] ?? null;
+    set({
+      navItems,
+      activeId: first?.id ?? null,
+      activeType: first?.type ?? 'page',
+    });
+  },
+
+  async refreshNav() {
+    const navItems = await apiClient.getNavTree();
+    set({ navItems });
+  },
+
+  async refreshTrash() {
+    const trashItems = await apiClient.getTrash();
+    set({ trashItems });
+  },
+
+  async selectItem(id, explicitType) {
+    if (get().activeId === id) return;
+    await get().flushActiveEditor();
+    const nav = get().navItems.find((n) => n.id === id);
+    const resolvedType = explicitType ?? nav?.type ?? 'page';
+    set({ activeId: id, activeType: resolvedType, saveStatus: 'saved' });
+  },
+
+  async createPage(parentId = null) {
+    await get().flushActiveEditor();
+    const siblings = get()
+      .navItems.filter((n) => n.nav_parent_id === parentId)
+      .sort((a, b) => (a.rank < b.rank ? -1 : 1));
+    const lastRank = siblings.length > 0 ? siblings[siblings.length - 1].rank : null;
+    const rank = generateKeyBetween(lastRank, null);
+    const id = uuidv7();
+
+    await apiClient.applyOps([
+      {
+        op: 'upsert_block',
+        id,
+        parent_id: parentId,
+        page_id: parentId ?? id,
+        type: 'page',
+        rank,
+        content: { title: '无标题页面', icon: '📄' },
+        plain_text: '无标题页面',
+        mentions: [],
+      },
+    ]);
+
+    await get().refreshNav();
+    set({ activeId: id, activeType: 'page', saveStatus: 'saved' });
+    return id;
+  },
+
+  async createDatabase(parentId = null) {
+    await get().flushActiveEditor();
+    const siblings = get()
+      .navItems.filter((n) => n.nav_parent_id === parentId)
+      .sort((a, b) => (a.rank < b.rank ? -1 : 1));
+    const lastRank = siblings.length > 0 ? siblings[siblings.length - 1].rank : null;
+    const rank = generateKeyBetween(lastRank, null);
+    const dbId = uuidv7();
+    const pStatus = `p_${uuidv7()}`;
+    const pPriority = `p_${uuidv7()}`;
+    const pTags = `p_${uuidv7()}`;
+    const [rp1, rp2, rp3] = generateNKeysBetween(null, null, 3);
+    const [rv1] = generateNKeysBetween(null, null, 1);
+
+    await apiClient.applyOps([
+      {
+        op: 'upsert_block',
+        id: dbId,
+        parent_id: parentId,
+        page_id: parentId ?? dbId,
+        type: 'database',
+        rank,
+        content: { title: '新建数据库', icon: '🗂️' },
+        plain_text: '新建数据库',
+        mentions: [],
+      },
+      {
+        op: 'upsert_property_def',
+        id: pStatus,
+        db_id: dbId,
+        name: '状态',
+        prop_type: 'select',
+        config: {
+          options: [
+            { id: 'opt_todo', label: '待办', color: '#e5e7eb' },
+            { id: 'opt_doing', label: '进行中', color: '#dbeafe' },
+            { id: 'opt_done', label: '已完成', color: '#dcfce7' },
+          ],
+        },
+        rank: rp1,
+      },
+      {
+        op: 'upsert_property_def',
+        id: pPriority,
+        db_id: dbId,
+        name: '优先级',
+        prop_type: 'number',
+        config: {},
+        rank: rp2,
+      },
+      {
+        op: 'upsert_property_def',
+        id: pTags,
+        db_id: dbId,
+        name: '标签',
+        prop_type: 'multi_select',
+        config: {
+          options: [
+            { id: 'tag_work', label: '工作', color: '#ede9fe' },
+            { id: 'tag_life', label: '生活', color: '#ffedd5' },
+          ],
+        },
+        rank: rp3,
+      },
+      {
+        op: 'upsert_view',
+        id: uuidv7(),
+        db_id: dbId,
+        name: '表格视图',
+        view_type: 'table',
+        config: { sorts: [] },
+        rank: rv1,
+      },
+    ]);
+
+    await get().refreshNav();
+    set({ activeId: dbId, activeType: 'database', saveStatus: 'saved' });
+    return dbId;
+  },
+
+  /**
+   * 侧边栏拖拽重排与跨级移动（完整遵守审计 4 条安全边界规则）
+   */
+  async moveNavItem(dragId, targetId, placement) {
+    const navItems = get().navItems;
+    const dragged = navItems.find((n) => n.id === dragId);
+    if (!dragged) return;
+
+    if (targetId === dragId) return;
+    if (targetId && isDescendantInNav(navItems, dragId, targetId)) {
+      get().showToast('不能将页面移动到其自身子页面下');
+      return;
+    }
+
+    let newParentId: string | null = null;
+    if (targetId === null) {
+      newParentId = null;
+    } else {
+      const target = navItems.find((n) => n.id === targetId);
+      if (!target) return;
+      if (placement === 'inside') {
+        if (target.type === 'database') return; // 禁止拖入数据库
+        newParentId = target.id;
+      } else {
+        newParentId = target.nav_parent_id;
+      }
+    }
+
+    // 计算目标同级列表时，先剔除 dragId，杜绝 rank >= rank 碰撞
+    const fullSiblings = navItems
+      .filter((n) => n.nav_parent_id === newParentId)
+      .sort((a, b) => (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0));
+    const siblingsWithoutDrag = fullSiblings.filter((n) => n.id !== dragId);
+
+    let insertIdx = siblingsWithoutDrag.length;
+    if (targetId !== null && placement !== 'inside') {
+      const targetIdx = siblingsWithoutDrag.findIndex((n) => n.id === targetId);
+      if (targetIdx === -1) return;
+      insertIdx = placement === 'before' ? targetIdx : targetIdx + 1;
+    }
+
+    // 若同父级且原地未动，直接零写入返回
+    if (dragged.nav_parent_id === newParentId && dragged.parent_id === newParentId) {
+      const oldIdx = fullSiblings.findIndex((n) => n.id === dragId);
+      if (oldIdx === insertIdx) return;
+    }
+
+    const prevRank = insertIdx > 0 ? siblingsWithoutDrag[insertIdx - 1].rank : null;
+    const nextRank =
+      insertIdx < siblingsWithoutDrag.length ? siblingsWithoutDrag[insertIdx].rank : null;
+    const newRank = generateKeyBetween(prevRank, nextRank);
+    const newPageId = newParentId === null ? dragId : newParentId;
+    const oldPageId = dragged.page_id;
+
+    // 落盘前先 flush 当前编辑器，防止丢字
+    await get().flushActiveEditor();
+
+    await apiClient.applyOps([
+      {
+        op: 'move_block',
+        id: dragId,
+        new_parent_id: newParentId,
+        new_page_id: newPageId,
+        new_rank: newRank,
+      },
+    ]);
+
+    await get().refreshNav();
+
+    // 若拖出或拖入当前正在编辑页面的 page_id 边界，强制重载编辑器以防旧 Baseline 回写
+    const activeId = get().activeId;
+    if (activeId && (oldPageId === activeId || newPageId === activeId)) {
+      set((s) => ({ pageReloadKey: s.pageReloadKey + 1 }));
+    }
+  },
+
+  async deleteItem(id) {
+    await get().flushActiveEditor();
+    const target = get().navItems.find((n) => n.id === id);
+    await apiClient.applyOps([{ op: 'soft_delete_block', id }]);
+    await get().refreshNav();
+    await get().refreshTrash();
+    const activeId = get().activeId;
+    if (activeId === id) {
+      const next = get().navItems[0] ?? null;
+      set({ activeId: next?.id ?? null, activeType: next?.type ?? 'page' });
+    } else if (activeId && target?.page_id === activeId) {
+      set((s) => ({ pageReloadKey: s.pageReloadKey + 1 }));
+    }
+  },
+
+  async restoreItem(id) {
+    await apiClient.applyOps([{ op: 'restore_block', id }]);
+    await get().refreshNav();
+    await get().refreshTrash();
+    set((s) => ({ pageReloadKey: s.pageReloadKey + 1 }));
+  },
+
+  async updatePageMeta(id, title, icon) {
+    set((state) => ({
+      navItems: state.navItems.map((n) => (n.id === id ? { ...n, title: title || '无标题', icon } : n)),
+    }));
+  },
+
+  setSearchOpen(open) {
+    if (open) {
+      void get().flushActiveEditor();
+    }
+    set({ searchOpen: open });
+  },
+
+  setTrashOpen(open) {
+    if (open) {
+      void get().refreshTrash();
+    }
+    set({ trashOpen: open });
+  },
+
+  setSaveStatus(status, opCount) {
+    set((s) => ({
+      saveStatus: status,
+      lastOpCount: opCount !== undefined ? opCount : s.lastOpCount,
+    }));
+  },
+
+  bumpDbVersion(dbId) {
+    set((s) => ({
+      dbVersionMap: {
+        ...s.dbVersionMap,
+        [dbId]: (s.dbVersionMap[dbId] ?? 0) + 1,
+      },
+    }));
+  },
+
+  showToast(msg) {
+    if (toastTimer !== null) window.clearTimeout(toastTimer);
+    set({ toastMessage: msg });
+    toastTimer = window.setTimeout(() => {
+      set({ toastMessage: null });
+      toastTimer = null;
+    }, 4000);
+  },
+
+  registerFlushHandler(fn) {
+    set({ flushHandler: fn });
+  },
+
+  async flushActiveEditor() {
+    const fn = get().flushHandler;
+    if (fn) {
+      await fn();
+    }
+  },
+}));
