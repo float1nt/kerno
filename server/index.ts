@@ -171,6 +171,75 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // GET /api/workspace/info  （存储与运行内核元信息）
+    if (req.method === 'GET' && pathname === '/api/workspace/info') {
+      const dbSize = fs.existsSync(runtime.dbPath) ? fs.statSync(runtime.dbPath).size : 0;
+      let assetCount = 0;
+      let assetBytes = 0;
+      if (fs.existsSync(runtime.assetsDir)) {
+        for (const entry of fs.readdirSync(runtime.assetsDir)) {
+          const full = path.join(runtime.assetsDir, entry);
+          const st = fs.statSync(full);
+          if (st.isFile()) {
+            assetCount++;
+            assetBytes += st.size;
+          }
+        }
+      }
+      const counts = runtime.db
+        .prepare(
+          "SELECT COUNT(*) AS blocks, SUM(CASE WHEN type IN ('page', 'database') THEN 1 ELSE 0 END) AS pages FROM blocks WHERE deleted_at IS NULL",
+        )
+        .get() as { blocks: number; pages: number };
+
+      sendJson(res, 200, {
+        runtime: 'web',
+        db_path: runtime.dbPath,
+        db_size_bytes: dbSize,
+        assets_dir: runtime.assetsDir,
+        asset_count: assetCount,
+        asset_bytes: assetBytes,
+        device_id: runtime.deviceId,
+        block_count: Number(counts.blocks || 0),
+        page_count: Number(counts.pages || 0),
+      });
+      return;
+    }
+
+    // POST /api/assets/gc  （附件离线垃圾回收：含回收站内引用保护 + 宽限期）
+    if (req.method === 'POST' && pathname === '/api/assets/gc') {
+      const raw = (await readBody(req)).toString('utf-8');
+      const { grace_days = 7 } = raw ? (JSON.parse(raw) as { grace_days?: number }) : {};
+      const rows = runtime.db.prepare('SELECT content FROM blocks').all() as Array<{ content: string }>;
+      const referenced = new Set<string>();
+      const re = /\/api\/assets\/([a-zA-Z0-9._-]+)/g;
+      for (const r of rows) {
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(r.content)) !== null) {
+          referenced.add(m[1]);
+        }
+      }
+      const cutoff = Date.now() - Math.max(0, Number(grace_days)) * 86400_000;
+      let scanned = 0;
+      let deletedCount = 0;
+      let freedBytes = 0;
+      if (fs.existsSync(runtime.assetsDir)) {
+        for (const name of fs.readdirSync(runtime.assetsDir)) {
+          const full = path.join(runtime.assetsDir, name);
+          const st = fs.statSync(full);
+          if (!st.isFile()) continue;
+          scanned++;
+          if (!referenced.has(name) && st.mtimeMs <= cutoff) {
+            fs.unlinkSync(full);
+            deletedCount++;
+            freedBytes += st.size;
+          }
+        }
+      }
+      sendJson(res, 200, { scanned, deleted_count: deletedCount, freed_bytes: freedBytes });
+      return;
+    }
+
     // POST /api/assets  （本地 SHA-256 去重附件存储，不进 SQLite BLOB）
     if (req.method === 'POST' && pathname === '/api/assets') {
       const buf = await readBody(req, MAX_ASSET_BYTES);

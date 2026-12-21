@@ -22,7 +22,7 @@ import {
 import { v7 as uuidv7 } from 'uuid';
 import { generateKeyBetween, generateNKeysBetween } from 'fractional-indexing';
 import type { BacklinkItem, BlockRow, MutationOp } from '../../shared/types';
-import { apiClient } from '../api/client';
+import { apiClient, resolveAssetUrl } from '../api/client';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { appBlockSchema } from './customBlocks';
 import { buildEditorDocumentFromRows } from './converters';
@@ -124,11 +124,15 @@ function InnerBlockNoteEditor({
   const updatePageMeta = useWorkspaceStore((s) => s.updatePageMeta);
   const registerFlushHandler = useWorkspaceStore((s) => s.registerFlushHandler);
   const selectItem = useWorkspaceStore((s) => s.selectItem);
+  const theme = useWorkspaceStore((s) => s.theme);
+  const fullWidth = useWorkspaceStore((s) => s.fullWidth);
+  const tocOpen = useWorkspaceStore((s) => s.tocOpen);
 
   const pageMeta = page.content as { title?: string; icon?: string };
   const [title, setTitle] = useState(pageMeta.title || page.plain_text || '');
   const [icon, setIcon] = useState(pageMeta.icon || '📄');
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
+  const [headings, setHeadings] = useState<Array<{ id: string; level: number; text: string }>>([]);
 
   const editor = useCreateBlockNote({
     schema: appBlockSchema,
@@ -137,7 +141,35 @@ function InnerBlockNoteEditor({
       const res = await apiClient.uploadAsset(file);
       return res.url;
     },
+    resolveFileUrl: async (url: string) => resolveAssetUrl(url),
   });
+
+  const refreshHeadings = useCallback(() => {
+    const out: Array<{ id: string; level: number; text: string }> = [];
+    const walk = (blocks: EditorBlockLike[]) => {
+      for (const b of blocks) {
+        if (b.type === 'heading') {
+          const level = Number(b.props?.level || 1);
+          const text = Array.isArray(b.content)
+            ? b.content
+                .map((c: unknown) =>
+                  c && typeof c === 'object' && 'text' in c ? String((c as { text: string }).text) : '',
+                )
+                .join('')
+                .trim()
+            : '';
+          if (text) out.push({ id: b.id, level, text });
+        }
+        if (b.children?.length) walk(b.children);
+      }
+    };
+    walk(editor.document as unknown as EditorBlockLike[]);
+    setHeadings(out);
+  }, [editor]);
+
+  useEffect(() => {
+    refreshHeadings();
+  }, [refreshHeadings]);
 
   const controllerRef = useRef<PageSyncController | null>(null);
   const titleTimerRef = useRef<number | null>(null);
@@ -421,8 +453,9 @@ function InnerBlockNoteEditor({
   );
 
   return (
-    <div className="page-scroll">
-      <div className="page-container">
+    <div className="page-layout-with-toc">
+      <div className="page-scroll">
+        <div className={`page-container ${fullWidth ? 'full-width' : ''}`}>
         {parentDb && (
           <div className="parent-db-banner">
             <button
@@ -493,10 +526,11 @@ function InnerBlockNoteEditor({
         <div className="editor-surface">
           <BlockNoteView
             editor={editor}
-            theme="light"
+            theme={theme}
             slashMenu={false}
             onChange={() => {
               controllerRef.current?.markDirty();
+              refreshHeadings();
             }}
           >
             <SuggestionMenuController
@@ -536,7 +570,33 @@ function InnerBlockNoteEditor({
             </div>
           </section>
         )}
+        </div>
       </div>
+
+      {tocOpen && (
+        <aside className="toc-rail">
+          <div className="toc-title">页面大纲</div>
+          {headings.length === 0 ? (
+            <div className="toc-empty">暂无标题块（输入 # 或 /标题）</div>
+          ) : (
+            <div className="toc-list">
+              {headings.map((h) => (
+                <button
+                  key={h.id}
+                  type="button"
+                  className={`toc-item level-${Math.min(h.level, 3)}`}
+                  onClick={() => {
+                    const el = document.querySelector(`[data-id="${h.id}"]`);
+                    el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  }}
+                >
+                  {h.text}
+                </button>
+              ))}
+            </div>
+          )}
+        </aside>
+      )}
     </div>
   );
 }

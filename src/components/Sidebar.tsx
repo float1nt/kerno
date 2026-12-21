@@ -10,6 +10,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Settings,
   Trash2,
   Upload,
   X,
@@ -45,6 +46,7 @@ export function Sidebar() {
   const refreshNav = useWorkspaceStore((s) => s.refreshNav);
   const setSearchOpen = useWorkspaceStore((s) => s.setSearchOpen);
   const setTrashOpen = useWorkspaceStore((s) => s.setTrashOpen);
+  const setSettingsOpen = useWorkspaceStore((s) => s.setSettingsOpen);
   const showToast = useWorkspaceStore((s) => s.showToast);
   const flushActiveEditor = useWorkspaceStore((s) => s.flushActiveEditor);
 
@@ -266,11 +268,19 @@ export function Sidebar() {
   return (
     <aside className="sidebar">
       <div className="sidebar-brand">
-        <span className="brand-dot">N</span>
+        <span className="brand-dot">K</span>
         <div>
-          <div className="brand-name">Private Notion</div>
+          <div className="brand-name">Kerno</div>
           <div className="brand-sub">Local-First SQLite</div>
         </div>
+        <button
+          type="button"
+          className="brand-settings-btn"
+          title="设置与本地存储"
+          onClick={() => setSettingsOpen(true)}
+        >
+          <Settings size={15} />
+        </button>
       </div>
 
       <button type="button" className="sidebar-search-btn" onClick={() => setSearchOpen(true)}>

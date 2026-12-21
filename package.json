@@ -1,5 +1,5 @@
 {
-  "name": "private-notion",
+  "name": "kerno",
   "private": true,
   "version": "0.1.0",
   "type": "module",
@@ -8,7 +8,8 @@
     "dev:server": "tsx watch server/index.ts",
     "dev:web": "vite",
     "build": "tsc --noEmit && vite build",
-    "test": "tsx --test server/engine.test.ts src/editor/treeDiff.test.ts"
+    "test": "tsx --test server/engine.test.ts src/editor/treeDiff.test.ts",
+    "tauri": "tauri"
   },
   "dependencies": {
     "@blocknote/core": "^0.24.0",
@@ -16,6 +17,7 @@
     "@blocknote/react": "^0.24.0",
     "@mantine/core": "^7.16.0",
     "@mantine/hooks": "^7.16.0",
+    "@tauri-apps/api": "^2.13.0",
     "fractional-indexing": "^3.2.0",
     "lucide-react": "^0.475.0",
     "react": "^18.3.1",
@@ -27,6 +29,7 @@
     "zustand": "^5.0.3"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
     "@types/node": "^22.13.0",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",

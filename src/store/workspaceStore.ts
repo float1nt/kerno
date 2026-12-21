@@ -20,6 +20,14 @@ function isDescendantInNav(navItems: NavItem[], ancestorId: string, candidateId:
   return false;
 }
 
+function loadPref<T extends string>(key: string, fallback: T): T {
+  try {
+    return (localStorage.getItem(key) as T) || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 interface WorkspaceState {
   navItems: NavItem[];
   activeId: string | null;
@@ -29,6 +37,10 @@ interface WorkspaceState {
   trashItems: TrashItem[];
   searchOpen: boolean;
   trashOpen: boolean;
+  settingsOpen: boolean;
+  theme: 'light' | 'dark';
+  fullWidth: boolean;
+  tocOpen: boolean;
   saveStatus: SaveStatus;
   lastOpCount: number;
   toastMessage: string | null;
@@ -46,6 +58,10 @@ interface WorkspaceState {
   updatePageMeta: (id: string, title: string, icon: string) => Promise<void>;
   setSearchOpen: (open: boolean) => void;
   setTrashOpen: (open: boolean) => void;
+  setSettingsOpen: (open: boolean) => void;
+  toggleTheme: () => void;
+  toggleFullWidth: () => void;
+  toggleToc: () => void;
   setSaveStatus: (status: SaveStatus, opCount?: number) => void;
   bumpDbVersion: (dbId: string) => void;
   showToast: (msg: string) => void;
@@ -64,6 +80,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   trashItems: [],
   searchOpen: false,
   trashOpen: false,
+  settingsOpen: false,
+  theme: loadPref<'light' | 'dark'>('kerno:theme', 'light'),
+  fullWidth: loadPref<string>('kerno:fullWidth', '0') === '1',
+  tocOpen: loadPref<string>('kerno:tocOpen', '0') === '1',
   saveStatus: 'saved',
   lastOpCount: 0,
   toastMessage: null,
@@ -321,6 +341,34 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       void get().refreshTrash();
     }
     set({ trashOpen: open });
+  },
+
+  setSettingsOpen(open) {
+    set({ settingsOpen: open });
+  },
+
+  toggleTheme() {
+    const next = get().theme === 'dark' ? 'light' : 'dark';
+    try {
+      localStorage.setItem('kerno:theme', next);
+    } catch {}
+    set({ theme: next });
+  },
+
+  toggleFullWidth() {
+    const next = !get().fullWidth;
+    try {
+      localStorage.setItem('kerno:fullWidth', next ? '1' : '0');
+    } catch {}
+    set({ fullWidth: next });
+  },
+
+  toggleToc() {
+    const next = !get().tocOpen;
+    try {
+      localStorage.setItem('kerno:tocOpen', next ? '1' : '0');
+    } catch {}
+    set({ tocOpen: next });
   },
 
   setSaveStatus(status, opCount) {

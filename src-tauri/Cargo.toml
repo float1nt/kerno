@@ -1,0 +1,25 @@
+[package]
+name = "kerno"
+version = "0.1.0"
+description = "Kerno — Local-First Notion Workspace powered by Rust & SQLite"
+authors = ["Kerno"]
+edition = "2021"
+
+[lib]
+name = "kerno_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled", "modern_sqlite"] }
+uuid = { version = "1", features = ["v7"] }
+chrono = { version = "0.4", features = ["clock"] }
+sha2 = "0.10"
+base64 = "0.22"
+pulldown-cmark = "0.12"
+anyhow = "1"

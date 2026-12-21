@@ -345,3 +345,21 @@ export interface TrashItem {
   deleted_at: number;
   descendant_count: number;
 }
+
+export interface WorkspaceInfo {
+  runtime: 'tauri' | 'web';
+  db_path: string;
+  db_size_bytes: number;
+  assets_dir: string;
+  asset_count: number;
+  asset_bytes: number;
+  device_id: string;
+  block_count: number;
+  page_count: number;
+}
+
+export interface GcAssetsResult {
+  scanned: number;
+  deleted_count: number;
+  freed_bytes: number;
+}

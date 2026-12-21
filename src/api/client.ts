@@ -1,8 +1,10 @@
+import { invoke } from '@tauri-apps/api/core';
 import type {
   ApplyOpsResult,
   BoardQueryResult,
   BoardQuerySpec,
   DatabaseRowOption,
+  GcAssetsResult,
   MarkdownExportResult,
   MarkdownImportAsset,
   MarkdownImportFile,
@@ -14,13 +16,33 @@ import type {
   TrashItem,
   ViewQueryResult,
   ViewQuerySpec,
+  WorkspaceInfo,
 } from '../../shared/types';
 
+/** 检测是否运行在 Tauri v2 原生桌面环境中 */
+export function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
 /**
- * 抽象后端 Transport 接口：
- * 当前 MVP 走本地 Node SQLite HTTP RPC（/api），
- * 未来打包为 Tauri v2 桌面端时只需将此文件内 fetch 替换为 invoke()，上层代码零改动。
+ * 仅在渲染期将数据库内通用的 `/api/assets/<file>` 转换为平台对应 URL：
+ * - macOS / Linux Tauri WKWebView -> `notion-asset://localhost/<file>`
+ * - Windows Tauri WebView2        -> `http://notion-asset.localhost/<file>`
+ * - Web 浏览器模式                 -> 保持 `/api/assets/<file>`
+ * 数据库中永远存储相对路径，确保双端 100% 互通。
  */
+export function resolveAssetUrl(rawUrl: string): string {
+  if (!rawUrl || !rawUrl.startsWith('/api/assets/') || !isTauriRuntime()) {
+    return rawUrl;
+  }
+  const filename = rawUrl.slice('/api/assets/'.length);
+  const isWindows =
+    typeof navigator !== 'undefined' && /windows/i.test(navigator.userAgent);
+  return isWindows
+    ? `http://notion-asset.localhost/${filename}`
+    : `notion-asset://localhost/${filename}`;
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     headers: { 'Content-Type': 'application/json' },
@@ -35,14 +57,17 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const apiClient = {
   getNavTree(): Promise<NavItem[]> {
+    if (isTauriRuntime()) return invoke<NavItem[]>('get_nav_tree');
     return requestJson<NavItem[]>('/api/nav');
   },
 
   loadPage(pageId: string): Promise<PageBundle> {
+    if (isTauriRuntime()) return invoke<PageBundle>('load_page', { pageId });
     return requestJson<PageBundle>(`/api/pages/${encodeURIComponent(pageId)}`);
   },
 
   applyOps(ops: MutationOp[], recordUndo = true): Promise<ApplyOpsResult> {
+    if (isTauriRuntime()) return invoke<ApplyOpsResult>('apply_ops', { ops, recordUndo });
     return requestJson<ApplyOpsResult>('/api/ops', {
       method: 'POST',
       body: JSON.stringify({ ops, recordUndo }),
@@ -50,6 +75,7 @@ export const apiClient = {
   },
 
   undoTx(txId: string): Promise<ApplyOpsResult> {
+    if (isTauriRuntime()) return invoke<ApplyOpsResult>('undo_tx', { txId });
     return requestJson<ApplyOpsResult>('/api/undo', {
       method: 'POST',
       body: JSON.stringify({ tx_id: txId }),
@@ -57,6 +83,7 @@ export const apiClient = {
   },
 
   queryDatabaseView(spec: ViewQuerySpec): Promise<ViewQueryResult> {
+    if (isTauriRuntime()) return invoke<ViewQueryResult>('query_database_view', { spec });
     return requestJson<ViewQueryResult>('/api/database/query', {
       method: 'POST',
       body: JSON.stringify(spec),
@@ -64,6 +91,7 @@ export const apiClient = {
   },
 
   queryBoardView(spec: BoardQuerySpec): Promise<BoardQueryResult> {
+    if (isTauriRuntime()) return invoke<BoardQueryResult>('query_board_view', { spec });
     return requestJson<BoardQueryResult>('/api/database/board', {
       method: 'POST',
       body: JSON.stringify(spec),
@@ -71,18 +99,23 @@ export const apiClient = {
   },
 
   getDatabaseRowOptions(dbId: string, query = '', limit = 50): Promise<DatabaseRowOption[]> {
+    if (isTauriRuntime()) {
+      return invoke<DatabaseRowOption[]>('get_database_row_options', { dbId, query, limit });
+    }
     return requestJson<DatabaseRowOption[]>(
       `/api/database/${encodeURIComponent(dbId)}/options?q=${encodeURIComponent(query)}&limit=${limit}`,
     );
   },
 
   searchBlocks(query: string, limit = 30): Promise<SearchHit[]> {
+    if (isTauriRuntime()) return invoke<SearchHit[]>('search_blocks', { query, limit });
     return requestJson<SearchHit[]>(
       `/api/search?q=${encodeURIComponent(query)}&limit=${limit}`,
     );
   },
 
   getTrash(): Promise<TrashItem[]> {
+    if (isTauriRuntime()) return invoke<TrashItem[]>('get_trash');
     return requestJson<TrashItem[]>('/api/trash');
   },
 
@@ -91,10 +124,12 @@ export const apiClient = {
     markdown_files: Array<{ filename: string; page_id: string; markdown: string }>;
     json_backup: unknown;
   }> {
+    if (isTauriRuntime()) return invoke('export_workspace_json');
     return requestJson('/api/export');
   },
 
   exportMarkdownDirectory(): Promise<MarkdownExportResult> {
+    if (isTauriRuntime()) return invoke<MarkdownExportResult>('export_markdown_directory');
     return requestJson<MarkdownExportResult>('/api/export/markdown', {
       method: 'POST',
     });
@@ -104,17 +139,42 @@ export const apiClient = {
     files: MarkdownImportFile[],
     assets: MarkdownImportAsset[] = [],
   ): Promise<MarkdownImportResult> {
+    if (isTauriRuntime()) {
+      return invoke<MarkdownImportResult>('import_markdown_files', { files, assets });
+    }
     return requestJson<MarkdownImportResult>('/api/import/markdown', {
       method: 'POST',
       body: JSON.stringify({ files, assets }),
     });
   },
 
+  getWorkspaceInfo(): Promise<WorkspaceInfo> {
+    if (isTauriRuntime()) return invoke<WorkspaceInfo>('get_workspace_info');
+    return requestJson<WorkspaceInfo>('/api/workspace/info');
+  },
+
+  gcAssets(graceDays = 7): Promise<GcAssetsResult> {
+    if (isTauriRuntime()) return invoke<GcAssetsResult>('gc_assets', { graceDays });
+    return requestJson<GcAssetsResult>('/api/assets/gc', {
+      method: 'POST',
+      body: JSON.stringify({ grace_days: graceDays }),
+    });
+  },
+
   async uploadAsset(file: File): Promise<{ url: string; hash: string; size: number }> {
     const ext = file.name.split('.').pop() || 'bin';
+    const buf = await file.arrayBuffer();
+    if (isTauriRuntime()) {
+      // 使用 Tauri v2 原生二进制 IPC 直传 Uint8Array，零 JSON 膨胀
+      return invoke<{ url: string; hash: string; size: number }>(
+        'upload_asset',
+        new Uint8Array(buf),
+        { headers: { 'x-asset-ext': ext } },
+      );
+    }
     const res = await fetch(`/api/assets?ext=${encodeURIComponent(ext)}`, {
       method: 'POST',
-      body: await file.arrayBuffer(),
+      body: buf,
     });
     if (!res.ok) throw new Error(`Upload failed: ${res.status}`);
     return res.json();

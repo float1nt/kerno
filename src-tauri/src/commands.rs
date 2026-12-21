@@ -1,0 +1,165 @@
+use serde_json::Value;
+use tauri::{ipc::InvokeBody, State};
+
+use crate::assets::{gc_assets as run_gc_assets, get_workspace_info as query_workspace_info, save_asset};
+use crate::db::AppState;
+use crate::markdown_io::{export_markdown_directory as run_export_md, import_markdown_files as run_import_md};
+use crate::models::{
+    ApplyOpsResult, BoardQueryResult, BoardQuerySpec, DatabaseRowOption, GcAssetsResult,
+    MarkdownExportResult, MarkdownImportAsset, MarkdownImportFile, MarkdownImportResult,
+    MutationOp, NavItem, PageBundle, SearchHit, TrashItem, UploadAssetResult, ViewQueryResult,
+    ViewQuerySpec, WorkspaceInfo,
+};
+use crate::mutation_engine::{apply_ops as exec_apply_ops, undo_tx as exec_undo_tx};
+use crate::query_compiler::{execute_board_view_query, execute_two_stage_view_query};
+use crate::query_engine::{
+    export_workspace_json as run_export_json, get_database_row_options as query_db_options,
+    get_nav_tree as query_nav_tree, get_trash as query_trash, load_page as query_load_page,
+    search_fts,
+};
+
+#[tauri::command]
+pub fn get_nav_tree(state: State<'_, AppState>) -> Result<Vec<NavItem>, String> {
+    let conn = state.read_conn.lock().map_err(|e| e.to_string())?;
+    query_nav_tree(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn load_page(state: State<'_, AppState>, page_id: String) -> Result<PageBundle, String> {
+    let conn = state.read_conn.lock().map_err(|e| e.to_string())?;
+    query_load_page(&conn, &page_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn apply_ops(
+    state: State<'_, AppState>,
+    ops: Vec<MutationOp>,
+    record_undo: Option<bool>,
+) -> Result<ApplyOpsResult, String> {
+    let mut conn = state.write_conn.lock().map_err(|e| e.to_string())?;
+    let mut clk = state.clock.lock().map_err(|e| e.to_string())?;
+    exec_apply_ops(&mut conn, &mut clk, &ops, record_undo.unwrap_or(true))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn undo_tx(state: State<'_, AppState>, tx_id: String) -> Result<ApplyOpsResult, String> {
+    let mut conn = state.write_conn.lock().map_err(|e| e.to_string())?;
+    let mut clk = state.clock.lock().map_err(|e| e.to_string())?;
+    exec_undo_tx(&mut conn, &mut clk, &tx_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn query_database_view(
+    state: State<'_, AppState>,
+    spec: ViewQuerySpec,
+) -> Result<ViewQueryResult, String> {
+    let conn = state.read_conn.lock().map_err(|e| e.to_string())?;
+    execute_two_stage_view_query(&conn, &spec).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn query_board_view(
+    state: State<'_, AppState>,
+    spec: BoardQuerySpec,
+) -> Result<BoardQueryResult, String> {
+    let conn = state.read_conn.lock().map_err(|e| e.to_string())?;
+    execute_board_view_query(&conn, &spec).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_database_row_options(
+    state: State<'_, AppState>,
+    db_id: String,
+    query: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<DatabaseRowOption>, String> {
+    let conn = state.read_conn.lock().map_err(|e| e.to_string())?;
+    query_db_options(&conn, &db_id, query.as_deref().unwrap_or(""), limit.unwrap_or(50))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn search_blocks(
+    state: State<'_, AppState>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<SearchHit>, String> {
+    let conn = state.read_conn.lock().map_err(|e| e.to_string())?;
+    search_fts(&conn, &query, limit.unwrap_or(30)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_trash(state: State<'_, AppState>) -> Result<Vec<TrashItem>, String> {
+    let conn = state.read_conn.lock().map_err(|e| e.to_string())?;
+    query_trash(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn export_workspace_json(state: State<'_, AppState>) -> Result<Value, String> {
+    let conn = state.read_conn.lock().map_err(|e| e.to_string())?;
+    run_export_json(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn export_markdown_directory(
+    state: State<'_, AppState>,
+) -> Result<MarkdownExportResult, String> {
+    let conn = state.read_conn.lock().map_err(|e| e.to_string())?;
+    run_export_md(&conn, &state.assets_dir, &state.exports_dir).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn import_markdown_files(
+    state: State<'_, AppState>,
+    files: Vec<MarkdownImportFile>,
+    assets: Option<Vec<MarkdownImportAsset>>,
+) -> Result<MarkdownImportResult, String> {
+    let mut conn = state.write_conn.lock().map_err(|e| e.to_string())?;
+    let mut clk = state.clock.lock().map_err(|e| e.to_string())?;
+    run_import_md(
+        &mut conn,
+        &mut clk,
+        &state.assets_dir,
+        &files,
+        assets.as_deref().unwrap_or(&[]),
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_workspace_info(state: State<'_, AppState>) -> Result<WorkspaceInfo, String> {
+    let conn = state.read_conn.lock().map_err(|e| e.to_string())?;
+    query_workspace_info(&conn, &state.db_path, &state.assets_dir, &state.device_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn gc_assets(
+    state: State<'_, AppState>,
+    grace_days: Option<u32>,
+) -> Result<GcAssetsResult, String> {
+    let conn = state.read_conn.lock().map_err(|e| e.to_string())?;
+    run_gc_assets(&conn, &state.assets_dir, grace_days.unwrap_or(7)).map_err(|e| e.to_string())
+}
+
+/// Tauri v2 原生二进制 IPC 上传附件（零 JSON 膨胀，通过 x-asset-ext 请求头传递扩展名）
+#[tauri::command]
+pub fn upload_asset(
+    state: State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<UploadAssetResult, String> {
+    let ext = request
+        .headers()
+        .get("x-asset-ext")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("bin");
+    let bytes = match request.body() {
+        InvokeBody::Raw(b) => b.as_slice(),
+        InvokeBody::Json(_) => return Err("Expected raw binary Uint8Array body".to_string()),
+    };
+    if bytes.len() > 50 * 1024 * 1024 {
+        return Err("Asset exceeds 50MB limit".to_string());
+    }
+    save_asset(&state.assets_dir, bytes, ext).map_err(|e| e.to_string())
+}

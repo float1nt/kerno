@@ -1,0 +1,628 @@
+use anyhow::Result;
+use chrono::Utc;
+use rusqlite::{Connection, OptionalExtension};
+use serde_json::json;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use uuid::Uuid;
+
+use crate::hlc::HlcClock;
+use crate::models::{DateInput, MutationOp, PropertyValueInput};
+use crate::mutation_engine::apply_ops;
+use crate::rank::generate_n_keys_after;
+
+const SCHEMA_SQL: &str = include_str!("../../server/schema.sql");
+
+pub struct AppState {
+    pub write_conn: Mutex<Connection>,
+    pub read_conn: Mutex<Connection>,
+    pub clock: Mutex<HlcClock>,
+    pub db_path: PathBuf,
+    pub assets_dir: PathBuf,
+    pub exports_dir: PathBuf,
+    pub device_id: String,
+}
+
+fn configure_connection(conn: &Connection, enable_wal: bool) -> Result<()> {
+    if enable_wal {
+        conn.execute_batch("PRAGMA journal_mode = WAL;")?;
+    }
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         PRAGMA synchronous  = NORMAL;
+         PRAGMA temp_store   = MEMORY;
+         PRAGMA busy_timeout = 5000;
+         PRAGMA cache_size   = -64000;",
+    )?;
+    Ok(())
+}
+
+pub fn open_app_state(data_dir: &Path, seed_if_empty: bool) -> Result<AppState> {
+    fs::create_dir_all(data_dir)?;
+    let db_path = data_dir.join("workspace.db");
+    let assets_dir = data_dir.join("assets");
+    let exports_dir = data_dir.join("exports");
+    fs::create_dir_all(&assets_dir)?;
+    fs::create_dir_all(&exports_dir)?;
+
+    let mut write_conn = Connection::open(&db_path)?;
+    configure_connection(&write_conn, true)?;
+    write_conn.execute_batch(SCHEMA_SQL)?;
+
+    let read_conn = Connection::open(&db_path)?;
+    configure_connection(&read_conn, false)?;
+
+    let device_id = match write_conn
+        .query_row("SELECT value FROM local_meta WHERE key = 'device_id'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?
+    {
+        Some(id) => id,
+        None => {
+            // 取 UUIDv7 末尾 12 位纯随机位，避免同毫秒时间戳前缀冲突
+            let full = Uuid::now_v7().to_string();
+            let id = full[full.len().saturating_sub(12)..].to_string();
+            write_conn.execute(
+                "INSERT INTO local_meta(key, value) VALUES ('device_id', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [&id],
+            )?;
+            write_conn.execute(
+                "INSERT INTO local_meta(key, value) VALUES ('schema_version', '1')
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [],
+            )?;
+            id
+        }
+    };
+
+    let last_hlc: Option<String> = write_conn
+        .query_row("SELECT value FROM local_meta WHERE key = 'last_hlc'", [], |r| r.get(0))
+        .optional()?;
+    let mut clock = HlcClock::new(device_id.clone(), last_hlc.as_deref());
+
+    if seed_if_empty {
+        let count: i64 = write_conn.query_row("SELECT COUNT(*) FROM blocks", [], |r| r.get(0))?;
+        if count == 0 {
+            seed_welcome_workspace(&mut write_conn, &mut clock)?;
+        }
+    }
+
+    Ok(AppState {
+        write_conn: Mutex::new(write_conn),
+        read_conn: Mutex::new(read_conn),
+        clock: Mutex::new(clock),
+        db_path,
+        assets_dir,
+        exports_dir,
+        device_id,
+    })
+}
+
+fn seed_welcome_workspace(conn: &mut Connection, clock: &mut HlcClock) -> Result<()> {
+    let welcome_id = Uuid::now_v7().to_string();
+    let sub_page_id = Uuid::now_v7().to_string();
+    let tasks_db_id = Uuid::now_v7().to_string();
+
+    let root_ranks = generate_n_keys_after(None, 2);
+    let body_ranks = generate_n_keys_after(None, 4);
+    let sub_ranks = generate_n_keys_after(None, 2);
+
+    apply_ops(
+        conn,
+        clock,
+        &[
+            MutationOp::UpsertBlock {
+                id: welcome_id.clone(),
+                parent_id: None,
+                page_id: welcome_id.clone(),
+                block_type: "page".into(),
+                rank: root_ranks[0].clone(),
+                content: json!({ "title": "欢迎使用 Kerno", "icon": "⚡" }),
+                plain_text: "欢迎使用 Kerno".into(),
+                mentions: vec![],
+            },
+            MutationOp::UpsertBlock {
+                id: Uuid::now_v7().to_string(),
+                parent_id: Some(welcome_id.clone()),
+                page_id: welcome_id.clone(),
+                block_type: "heading".into(),
+                rank: body_ranks[0].clone(),
+                content: json!({
+                    "props": { "level": 2 },
+                    "inlineContent": [{ "type": "text", "text": "Rust + SQLite 原生本地引擎已就绪", "styles": {} }]
+                }),
+                plain_text: "Rust + SQLite 原生本地引擎已就绪".into(),
+                mentions: vec![],
+            },
+            MutationOp::UpsertBlock {
+                id: Uuid::now_v7().to_string(),
+                parent_id: Some(welcome_id.clone()),
+                page_id: welcome_id.clone(),
+                block_type: "paragraph".into(),
+                rank: body_ranks[1].clone(),
+                content: json!({
+                    "props": {},
+                    "inlineContent": [{
+                        "type": "text",
+                        "text": "输入 / 唤起块菜单，输入 @ 建立页面双向链接，按 Cmd+K 体验 1~2 字中英文毫秒检索。",
+                        "styles": {}
+                    }]
+                }),
+                plain_text: "输入 / 唤起块菜单，输入 @ 建立页面双向链接，按 Cmd+K 体验 1~2 字中英文毫秒检索。".into(),
+                mentions: vec![],
+            },
+            MutationOp::UpsertBlock {
+                id: sub_page_id.clone(),
+                parent_id: Some(welcome_id.clone()),
+                page_id: welcome_id.clone(),
+                block_type: "page".into(),
+                rank: body_ranks[2].clone(),
+                content: json!({ "title": "架构笔记（嵌套子页面示例）", "icon": "🧱" }),
+                plain_text: "架构笔记（嵌套子页面示例）".into(),
+                mentions: vec![],
+            },
+            MutationOp::UpsertBlock {
+                id: Uuid::now_v7().to_string(),
+                parent_id: Some(sub_page_id.clone()),
+                page_id: sub_page_id.clone(),
+                block_type: "paragraph".into(),
+                rank: sub_ranks[0].clone(),
+                content: json!({
+                    "props": {},
+                    "inlineContent": [{ "type": "text", "text": "关键词测试：周报、预算、AI、OKR", "styles": {} }]
+                }),
+                plain_text: "关键词测试：周报、预算、AI、OKR".into(),
+                mentions: vec![welcome_id],
+            },
+        ],
+        false,
+    )?;
+
+    let p_status = format!("p_{}", Uuid::now_v7());
+    let p_priority = format!("p_{}", Uuid::now_v7());
+    let p_due = format!("p_{}", Uuid::now_v7());
+    let pr = generate_n_keys_after(None, 3);
+    let vr = generate_n_keys_after(None, 1);
+    let rr = generate_n_keys_after(None, 2);
+    let row1 = Uuid::now_v7().to_string();
+    let row2 = Uuid::now_v7().to_string();
+    let now_ms = Utc::now().timestamp_millis() as f64;
+
+    apply_ops(
+        conn,
+        clock,
+        &[
+            MutationOp::UpsertBlock {
+                id: tasks_db_id.clone(),
+                parent_id: None,
+                page_id: tasks_db_id.clone(),
+                block_type: "database".into(),
+                rank: root_ranks[1].clone(),
+                content: json!({ "title": "任务与路线图数据库", "icon": "🗂️" }),
+                plain_text: "任务与路线图数据库".into(),
+                mentions: vec![],
+            },
+            MutationOp::UpsertPropertyDef {
+                id: p_status.clone(),
+                db_id: tasks_db_id.clone(),
+                name: "状态".into(),
+                prop_type: "select".into(),
+                config: json!({
+                    "options": [
+                        { "id": "opt_todo", "label": "待办", "color": "#e5e7eb" },
+                        { "id": "opt_doing", "label": "进行中", "color": "#dbeafe" },
+                        { "id": "opt_done", "label": "已完成", "color": "#dcfce7" }
+                    ]
+                }),
+                rank: pr[0].clone(),
+            },
+            MutationOp::UpsertPropertyDef {
+                id: p_priority.clone(),
+                db_id: tasks_db_id.clone(),
+                name: "优先级".into(),
+                prop_type: "number".into(),
+                config: json!({}),
+                rank: pr[1].clone(),
+            },
+            MutationOp::UpsertPropertyDef {
+                id: p_due.clone(),
+                db_id: tasks_db_id.clone(),
+                name: "截止日期".into(),
+                prop_type: "date".into(),
+                config: json!({}),
+                rank: pr[2].clone(),
+            },
+            MutationOp::UpsertView {
+                id: Uuid::now_v7().to_string(),
+                db_id: tasks_db_id.clone(),
+                name: "全部任务".into(),
+                view_type: "table".into(),
+                config: json!({ "sorts": [] }),
+                rank: vr[0].clone(),
+            },
+            MutationOp::UpsertBlock {
+                id: row1.clone(),
+                parent_id: Some(tasks_db_id.clone()),
+                page_id: tasks_db_id.clone(),
+                block_type: "page".into(),
+                rank: rr[0].clone(),
+                content: json!({ "title": "完成 Kerno 原生 Rust 引擎", "icon": "📄" }),
+                plain_text: "完成 Kerno 原生 Rust 引擎".into(),
+                mentions: vec![],
+            },
+            MutationOp::SetPropertyValue {
+                block_id: row1.clone(),
+                db_id: tasks_db_id.clone(),
+                prop_id: p_status.clone(),
+                value: PropertyValueInput::Text("opt_done".into()),
+            },
+            MutationOp::SetPropertyValue {
+                block_id: row1.clone(),
+                db_id: tasks_db_id.clone(),
+                prop_id: p_priority.clone(),
+                value: PropertyValueInput::Number(10.0),
+            },
+            MutationOp::SetPropertyValue {
+                block_id: row1,
+                db_id: tasks_db_id.clone(),
+                prop_id: p_due.clone(),
+                value: PropertyValueInput::Date(DateInput {
+                    start_ms: now_ms,
+                    end_ms: None,
+                }),
+            },
+            MutationOp::UpsertBlock {
+                id: row2.clone(),
+                parent_id: Some(tasks_db_id.clone()),
+                page_id: tasks_db_id.clone(),
+                block_type: "page".into(),
+                rank: rr[1].clone(),
+                content: json!({ "title": "体验暗黑模式与多视图看板", "icon": "📄" }),
+                plain_text: "体验暗黑模式与多视图看板".into(),
+                mentions: vec![],
+            },
+            MutationOp::SetPropertyValue {
+                block_id: row2.clone(),
+                db_id: tasks_db_id.clone(),
+                prop_id: p_status,
+                value: PropertyValueInput::Text("opt_doing".into()),
+            },
+            MutationOp::SetPropertyValue {
+                block_id: row2,
+                db_id: tasks_db_id,
+                prop_id: p_priority,
+                value: PropertyValueInput::Number(8.0),
+            },
+        ],
+        false,
+    )?;
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assets::{gc_assets, save_asset};
+    use crate::markdown_io::{export_markdown_directory, import_markdown_files, sanitize_filename};
+    use crate::models::{
+        BoardQuerySpec, MarkdownImportAsset, MarkdownImportFile, RelationTargetInput, ViewQuerySpec,
+    };
+    use crate::mutation_engine::undo_tx;
+    use crate::query_compiler::{execute_board_view_query, execute_two_stage_view_query};
+    use crate::query_engine::{get_nav_tree, load_page, search_fts};
+
+    fn make_temp_state(seed: bool) -> (AppState, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("kerno-rs-test-{}", Uuid::now_v7()));
+        let state = open_app_state(&dir, seed).unwrap();
+        (state, dir)
+    }
+
+    #[test]
+    fn fts_cjk_soft_delete_restore_and_cycle_guard() {
+        let (state, dir) = make_temp_state(false);
+        let p_id = Uuid::now_v7().to_string();
+        let b_id = Uuid::now_v7().to_string();
+        let old_del = Uuid::now_v7().to_string();
+        let sub_id = Uuid::now_v7().to_string();
+        let r = generate_n_keys_after(None, 3);
+
+        {
+            let mut conn = state.write_conn.lock().unwrap();
+            let mut clk = state.clock.lock().unwrap();
+            apply_ops(
+                &mut conn,
+                &mut clk,
+                &[
+                    MutationOp::UpsertBlock {
+                        id: p_id.clone(),
+                        parent_id: None,
+                        page_id: p_id.clone(),
+                        block_type: "page".into(),
+                        rank: r[0].clone(),
+                        content: json!({ "title": "周报" }),
+                        plain_text: "周报".into(),
+                        mentions: vec![],
+                    },
+                    MutationOp::UpsertBlock {
+                        id: b_id.clone(),
+                        parent_id: Some(p_id.clone()),
+                        page_id: p_id.clone(),
+                        block_type: "paragraph".into(),
+                        rank: r[0].clone(),
+                        content: json!({}),
+                        plain_text: "讨论AI预算与OKR规划".into(),
+                        mentions: vec![],
+                    },
+                    MutationOp::UpsertBlock {
+                        id: old_del.clone(),
+                        parent_id: Some(p_id.clone()),
+                        page_id: p_id.clone(),
+                        block_type: "paragraph".into(),
+                        rank: r[1].clone(),
+                        content: json!({}),
+                        plain_text: "历史废弃草稿".into(),
+                        mentions: vec![],
+                    },
+                    MutationOp::UpsertBlock {
+                        id: sub_id.clone(),
+                        parent_id: Some(b_id.clone()),
+                        page_id: p_id.clone(),
+                        block_type: "page".into(),
+                        rank: r[0].clone(),
+                        content: json!({ "title": "缩进子页" }),
+                        plain_text: "缩进子页".into(),
+                        mentions: vec![],
+                    },
+                ],
+                false,
+            )
+            .unwrap();
+
+            // 1~2 字中文与 2 字母英文命中
+            assert!(search_fts(&conn, "AI", 10).unwrap().iter().any(|h| h.block_id == b_id));
+            assert!(search_fts(&conn, "预算", 10).unwrap().iter().any(|h| h.block_id == b_id));
+
+            // 缩进块内子页在 nav_tree 中通过 nav_parent_id 正确归属 p_id
+            let nav = get_nav_tree(&conn).unwrap();
+            assert_eq!(
+                nav.iter().find(|n| n.id == sub_id).unwrap().nav_parent_id.as_deref(),
+                Some(p_id.as_str())
+            );
+
+            // 防环校验：禁止把 p_id 移入后代 sub_id
+            let err = apply_ops(
+                &mut conn,
+                &mut clk,
+                &[MutationOp::MoveBlock {
+                    id: p_id.clone(),
+                    new_parent_id: Some(sub_id.clone()),
+                    new_page_id: sub_id.clone(),
+                    new_rank: r[0].clone(),
+                }],
+                false,
+            );
+            assert!(err.is_err());
+
+            // 软删除隔离与精准恢复
+            apply_ops(&mut conn, &mut clk, &[MutationOp::SoftDeleteBlock { id: old_del }], false).unwrap();
+            apply_ops(&mut conn, &mut clk, &[MutationOp::SoftDeleteBlock { id: p_id.clone() }], false).unwrap();
+            assert!(search_fts(&conn, "预算", 10).unwrap().is_empty());
+
+            apply_ops(&mut conn, &mut clk, &[MutationOp::RestoreBlock { id: p_id }], false).unwrap();
+            assert!(search_fts(&conn, "预算", 10).unwrap().iter().any(|h| h.block_id == b_id));
+            assert!(search_fts(&conn, "废弃", 10).unwrap().is_empty());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn board_orphan_fallback_relation_undo_and_asset_gc() {
+        let (state, dir) = make_temp_state(false);
+        let db_id = Uuid::now_v7().to_string();
+        let row1 = Uuid::now_v7().to_string();
+        let row2 = Uuid::now_v7().to_string();
+        let r = generate_n_keys_after(None, 3);
+
+        {
+            let mut conn = state.write_conn.lock().unwrap();
+            let mut clk = state.clock.lock().unwrap();
+
+            // 存 2 个附件：a1 被引用，a2 是孤儿
+            let a1 = save_asset(&state.assets_dir, b"hello-referenced", "png").unwrap();
+            let _a2 = save_asset(&state.assets_dir, b"orphan-unused", "png").unwrap();
+
+            apply_ops(
+                &mut conn,
+                &mut clk,
+                &[
+                    MutationOp::UpsertBlock {
+                        id: db_id.clone(),
+                        parent_id: None,
+                        page_id: db_id.clone(),
+                        block_type: "database".into(),
+                        rank: r[0].clone(),
+                        content: json!({ "title": "BoardDB" }),
+                        plain_text: "BoardDB".into(),
+                        mentions: vec![],
+                    },
+                    MutationOp::UpsertPropertyDef {
+                        id: "p_st".into(),
+                        db_id: db_id.clone(),
+                        name: "状态".into(),
+                        prop_type: "select".into(),
+                        config: json!({ "options": [{ "id": "opt_a", "label": "A", "color": "#eee" }] }),
+                        rank: r[0].clone(),
+                    },
+                    MutationOp::UpsertPropertyDef {
+                        id: "p_rel".into(),
+                        db_id: db_id.clone(),
+                        name: "关联".into(),
+                        prop_type: "relation".into(),
+                        config: json!({ "target_db_id": db_id }),
+                        rank: r[1].clone(),
+                    },
+                    MutationOp::UpsertBlock {
+                        id: row1.clone(),
+                        parent_id: Some(db_id.clone()),
+                        page_id: db_id.clone(),
+                        block_type: "page".into(),
+                        rank: r[0].clone(),
+                        content: json!({ "title": "Card1", "cover": a1.url }),
+                        plain_text: "Card1".into(),
+                        mentions: vec![],
+                    },
+                    MutationOp::UpsertBlock {
+                        id: row2.clone(),
+                        parent_id: Some(db_id.clone()),
+                        page_id: db_id.clone(),
+                        block_type: "page".into(),
+                        rank: r[1].clone(),
+                        content: json!({ "title": "Card2" }),
+                        plain_text: "Card2".into(),
+                        mentions: vec![],
+                    },
+                    MutationOp::SetPropertyValue {
+                        block_id: row1.clone(),
+                        db_id: db_id.clone(),
+                        prop_id: "p_st".into(),
+                        value: PropertyValueInput::Text("opt_a".into()),
+                    },
+                    MutationOp::SetPropertyValue {
+                        block_id: row2.clone(),
+                        db_id: db_id.clone(),
+                        prop_id: "p_st".into(),
+                        value: PropertyValueInput::Text("opt_deleted".into()),
+                    },
+                ],
+                false,
+            )
+            .unwrap();
+
+            // 看板孤儿兜底
+            let board = execute_board_view_query(
+                &conn,
+                &BoardQuerySpec {
+                    db_id: db_id.clone(),
+                    group_prop_id: "p_st".into(),
+                    filter: None,
+                    sorts: vec![],
+                    per_column_limit: Some(30),
+                },
+            )
+            .unwrap();
+            assert_eq!(board.columns[0].rows[0].block.id, row1);
+            assert_eq!(board.columns[1].rows[0].block.id, row2);
+
+            // Relation + Undo
+            let tx = apply_ops(
+                &mut conn,
+                &mut clk,
+                &[MutationOp::SetRelationLinks {
+                    source_id: row1.clone(),
+                    prop_id: "p_rel".into(),
+                    targets: vec![RelationTargetInput {
+                        target_id: row2.clone(),
+                        rank: r[0].clone(),
+                    }],
+                }],
+                true,
+            )
+            .unwrap();
+            let q1 = execute_two_stage_view_query(
+                &conn,
+                &ViewQuerySpec {
+                    db_id: db_id.clone(),
+                    filter: None,
+                    sorts: vec![],
+                    limit: 20,
+                    offset: 0,
+                },
+            )
+            .unwrap();
+            assert_eq!(q1.rows[0].properties["p_rel"].relations[0].target_title, "Card2");
+
+            undo_tx(&mut conn, &mut clk, &tx.tx_id).unwrap();
+            let q2 = execute_two_stage_view_query(
+                &conn,
+                &ViewQuerySpec {
+                    db_id: db_id.clone(),
+                    filter: None,
+                    sorts: vec![],
+                    limit: 20,
+                    offset: 0,
+                },
+            )
+            .unwrap();
+            assert!(q2.rows[0]
+                .properties
+                .get("p_rel")
+                .map(|c| c.relations.is_empty())
+                .unwrap_or(true));
+
+            // 打开行记录自带 parent_db
+            let bundle = load_page(&conn, &row1).unwrap();
+            assert_eq!(bundle.parent_db.unwrap().id, db_id);
+
+            // 附件 GC（grace_days = 0 只删孤儿 a2，保留被引用的 a1）
+            let gc = gc_assets(&conn, &state.assets_dir, 0).unwrap();
+            assert_eq!(gc.scanned, 2);
+            assert_eq!(gc.deleted_count, 1);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn markdown_pulldown_cmark_wikilink_and_export_roundtrip() {
+        let (state, dir) = make_temp_state(false);
+        let tiny_png =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+        {
+            let mut conn = state.write_conn.lock().unwrap();
+            let mut clk = state.clock.lock().unwrap();
+
+            let imp = import_markdown_files(
+                &mut conn,
+                &mut clk,
+                &state.assets_dir,
+                &[
+                    MarkdownImportFile {
+                        path: "知识库.md".into(),
+                        content: "# 知识库总览\n\n- [x] 已完成\n".into(),
+                    },
+                    MarkdownImportFile {
+                        path: "知识库/架构.md".into(),
+                        content: "# ../../恶意标题\n\n参考 [[知识库总览]] 的设计。\n\n![示意图](../assets/demo.png)\n".into(),
+                    },
+                ],
+                &[MarkdownImportAsset {
+                    path: "assets/demo.png".into(),
+                    data_base64: tiny_png.into(),
+                }],
+            )
+            .unwrap();
+
+            assert_eq!(imp.imported_pages, 2);
+            assert_eq!(imp.resolved_mentions, 1);
+
+            let exp = export_markdown_directory(&conn, &state.assets_dir, &state.exports_dir).unwrap();
+            assert_eq!(exp.page_count, 2);
+            assert_eq!(exp.asset_count, 1);
+            assert!(exp.files.iter().all(|f| !f.contains("..")));
+            assert_eq!(sanitize_filename("../../etc/passwd", "x"), "_etc_passwd");
+
+            let child_rel = exp.files.iter().find(|f| f.contains("恶意标题")).unwrap();
+            let child_md = fs::read_to_string(Path::new(&exp.export_dir).join(child_rel)).unwrap();
+            assert!(child_md.contains("[[知识库总览]]"));
+            assert!(child_md.contains("](../assets/"));
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
