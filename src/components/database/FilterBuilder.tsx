@@ -7,6 +7,7 @@ import type {
   PropertyDef,
   PropType,
 } from '../../../shared/types';
+import { useI18n, type I18nMessages } from '../../i18n';
 import { msToUtcDateStr, utcDateStrToMs } from './PropertyCell';
 
 interface FilterBuilderProps {
@@ -15,14 +16,17 @@ interface FilterBuilderProps {
   onChange: (next: FilterNode | null) => void;
 }
 
-function getOpsForType(ptype: PropType | '$title'): Array<{ op: FilterOp; label: string; needsValue: boolean }> {
+function getOpsForType(
+  ptype: PropType | '$title',
+  t: I18nMessages,
+): Array<{ op: FilterOp; label: string; needsValue: boolean }> {
   if (ptype === '$title' || ptype === 'text' || ptype === 'url') {
     return [
-      { op: 'contains', label: '包含', needsValue: true },
-      { op: 'not_contains', label: '不包含', needsValue: true },
-      { op: 'eq', label: '等于', needsValue: true },
-      { op: 'is_empty', label: '为空', needsValue: false },
-      { op: 'is_not_empty', label: '不为空', needsValue: false },
+      { op: 'contains', label: t.filterOp.contains, needsValue: true },
+      { op: 'not_contains', label: t.filterOp.not_contains, needsValue: true },
+      { op: 'eq', label: t.filterOp.eq, needsValue: true },
+      { op: 'is_empty', label: t.filterOp.is_empty, needsValue: false },
+      { op: 'is_not_empty', label: t.filterOp.is_not_empty, needsValue: false },
     ];
   }
   if (ptype === 'number') {
@@ -33,43 +37,43 @@ function getOpsForType(ptype: PropType | '$title'): Array<{ op: FilterOp; label:
       { op: 'gte', label: '≥', needsValue: true },
       { op: 'lt', label: '<', needsValue: true },
       { op: 'lte', label: '≤', needsValue: true },
-      { op: 'is_empty', label: '为空', needsValue: false },
-      { op: 'is_not_empty', label: '不为空', needsValue: false },
+      { op: 'is_empty', label: t.filterOp.is_empty, needsValue: false },
+      { op: 'is_not_empty', label: t.filterOp.is_not_empty, needsValue: false },
     ];
   }
   if (ptype === 'select') {
     return [
-      { op: 'eq', label: '是', needsValue: true },
-      { op: 'neq', label: '不是', needsValue: true },
-      { op: 'is_empty', label: '为空', needsValue: false },
-      { op: 'is_not_empty', label: '不为空', needsValue: false },
+      { op: 'eq', label: t.filterOp.is, needsValue: true },
+      { op: 'neq', label: t.filterOp.is_not, needsValue: true },
+      { op: 'is_empty', label: t.filterOp.is_empty, needsValue: false },
+      { op: 'is_not_empty', label: t.filterOp.is_not_empty, needsValue: false },
     ];
   }
   if (ptype === 'multi_select') {
     return [
-      { op: 'has_any', label: '包含任一', needsValue: true },
-      { op: 'has_all', label: '同时包含', needsValue: true },
-      { op: 'is_empty', label: '为空', needsValue: false },
-      { op: 'is_not_empty', label: '不为空', needsValue: false },
+      { op: 'has_any', label: t.filterOp.has_any, needsValue: true },
+      { op: 'has_all', label: t.filterOp.has_all, needsValue: true },
+      { op: 'is_empty', label: t.filterOp.is_empty, needsValue: false },
+      { op: 'is_not_empty', label: t.filterOp.is_not_empty, needsValue: false },
     ];
   }
   if (ptype === 'checkbox') {
-    return [{ op: 'eq', label: '为', needsValue: true }];
+    return [{ op: 'eq', label: t.filterOp.is_bool, needsValue: true }];
   }
   if (ptype === 'date') {
     return [
-      { op: 'between', label: '区间内', needsValue: true },
-      { op: 'is_empty', label: '为空', needsValue: false },
-      { op: 'is_not_empty', label: '不为空', needsValue: false },
+      { op: 'between', label: t.filterOp.between, needsValue: true },
+      { op: 'is_empty', label: t.filterOp.is_empty, needsValue: false },
+      { op: 'is_not_empty', label: t.filterOp.is_not_empty, needsValue: false },
     ];
   }
   if (ptype === 'relation') {
     return [
-      { op: 'is_not_empty', label: '已关联', needsValue: false },
-      { op: 'is_empty', label: '未关联', needsValue: false },
+      { op: 'is_not_empty', label: t.filterOp.linked, needsValue: false },
+      { op: 'is_empty', label: t.filterOp.unlinked, needsValue: false },
     ];
   }
-  return [{ op: 'is_not_empty', label: '不为空', needsValue: false }];
+  return [{ op: 'is_not_empty', label: t.filterOp.is_not_empty, needsValue: false }];
 }
 
 function normalizeGroup(filter: FilterNode | null | undefined): { op: LogicalOp; rules: FilterRule[] } {
@@ -110,6 +114,7 @@ function defaultRuleFor(propId: string, propDefs: PropertyDef[]): FilterRule {
 }
 
 export function FilterBuilder({ propertyDefs, filter, onChange }: FilterBuilderProps) {
+  const { t } = useI18n();
   const { op: logicalOp, rules } = normalizeGroup(filter);
 
   const emit = (nextOp: LogicalOp, nextRules: FilterRule[]) => {
@@ -147,21 +152,21 @@ export function FilterBuilder({ propertyDefs, filter, onChange }: FilterBuilderP
       {rules.map((rule, idx) => {
         const def = propertyDefs.find((p) => p.id === rule.prop_id);
         const ptype: PropType | '$title' = rule.prop_id === '$title' ? '$title' : (def?.prop_type ?? 'text');
-        const ops = getOpsForType(ptype);
+        const ops = getOpsForType(ptype, t);
         const curOpMeta = ops.find((o) => o.op === rule.op) ?? ops[0];
 
         return (
           <div key={idx} className="filter-rule-row">
             {idx === 0 ? (
-              <span className="filter-prefix">当</span>
+              <span className="filter-prefix">{t.filterWhen}</span>
             ) : (
               <select
                 className="filter-logic-select"
                 value={logicalOp}
                 onChange={(e) => emit(e.target.value as LogicalOp, rules)}
               >
-                <option value="and">且 (AND)</option>
-                <option value="or">或 (OR)</option>
+                <option value="and">{t.filterAnd}</option>
+                <option value="or">{t.filterOr}</option>
               </select>
             )}
 
@@ -170,7 +175,7 @@ export function FilterBuilder({ propertyDefs, filter, onChange }: FilterBuilderP
               value={rule.prop_id}
               onChange={(e) => updateRule(idx, defaultRuleFor(e.target.value, propertyDefs))}
             >
-              <option value="$title">标题</option>
+              <option value="$title">{t.filterTitleField}</option>
               {propertyDefs.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
@@ -210,7 +215,7 @@ export function FilterBuilder({ propertyDefs, filter, onChange }: FilterBuilderP
             <button
               type="button"
               className="icon-danger-btn"
-              title="移除此筛选条件"
+              title={t.filterRemoveTooltip}
               onClick={() => removeRule(idx)}
             >
               <Trash2 size={13} />
@@ -221,11 +226,11 @@ export function FilterBuilder({ propertyDefs, filter, onChange }: FilterBuilderP
 
       <div className="filter-builder-footer">
         <button type="button" className="subtle-btn" onClick={addRule}>
-          <Plus size={13} /> 添加筛选条件
+          <Plus size={13} /> {t.filterAddRule}
         </button>
         {rules.length > 0 && (
           <button type="button" className="subtle-btn" onClick={() => onChange(null)}>
-            清空全部
+            {t.filterClearAll}
           </button>
         )}
       </div>
@@ -244,6 +249,7 @@ function RuleValueInput({
   rule: FilterRule;
   onChange: (val: FilterRule['value']) => void;
 }) {
+  const { t } = useI18n();
   if (ptype === 'select') {
     const opts = def?.config.options ?? [];
     return (
@@ -252,7 +258,7 @@ function RuleValueInput({
         value={typeof rule.value === 'string' ? rule.value : ''}
         onChange={(e) => onChange(e.target.value)}
       >
-        <option value="">选择选项...</option>
+        <option value="">{t.filterSelectPlaceholder}</option>
         {opts.map((o) => (
           <option key={o.id} value={o.id}>
             {o.label}
@@ -297,8 +303,8 @@ function RuleValueInput({
         value={rule.value === false ? 'false' : 'true'}
         onChange={(e) => onChange(e.target.value === 'true')}
       >
-        <option value="true">已勾选</option>
-        <option value="false">未勾选</option>
+        <option value="true">{t.filterChecked}</option>
+        <option value="false">{t.filterUnchecked}</option>
       </select>
     );
   }
@@ -345,7 +351,7 @@ function RuleValueInput({
   return (
     <input
       className="filter-value-input"
-      placeholder="输入筛选值..."
+      placeholder={t.filterValuePlaceholder}
       value={typeof rule.value === 'string' ? rule.value : ''}
       onChange={(e) => onChange(e.target.value)}
     />

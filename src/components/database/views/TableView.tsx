@@ -5,6 +5,7 @@ import type {
   PropertyValueInput,
   SortRule,
 } from '../../../../shared/types';
+import { useI18n } from '../../../i18n';
 import { useWorkspaceStore } from '../../../store/workspaceStore';
 import { PropertyCell } from '../PropertyCell';
 
@@ -38,6 +39,7 @@ export function TableView({
   onEditProperty,
 }: TableViewProps) {
   const selectItem = useWorkspaceStore((s) => s.selectItem);
+  const { t } = useI18n();
 
   return (
     <div className="db-table-wrap">
@@ -46,7 +48,7 @@ export function TableView({
           <tr>
             <th onClick={() => onToggleSort('$title')} className="sortable-th">
               <div className="th-inner">
-                <span>标题</span>
+                <span>{t.colTitle}</span>
                 <SortIndicator sorts={sorts} propId="$title" />
               </div>
             </th>
@@ -58,7 +60,7 @@ export function TableView({
                   <button
                     type="button"
                     className="th-edit-btn"
-                    title={`编辑列「${prop.name}」`}
+                    title={t.colEditTooltip(prop.name)}
                     onClick={(e) => {
                       e.stopPropagation();
                       onEditProperty(prop);
@@ -73,10 +75,10 @@ export function TableView({
               <button
                 type="button"
                 className="th-add-prop-btn"
-                title="新增列"
+                title={t.colAddTooltip}
                 onClick={onAddProperty}
               >
-                <Plus size={13} /> 列
+                <Plus size={13} /> {t.colAddShort}
               </button>
             </th>
           </tr>
@@ -95,17 +97,17 @@ export function TableView({
                     onBlur={(e) => {
                       const v = e.target.value.trim();
                       if (v !== row.block.plain_text) {
-                        onUpdateRowTitle(row, v || '无标题');
+                        onUpdateRowTitle(row, v || t.untitled);
                       }
                     }}
                   />
                   <button
                     type="button"
                     className="open-row-btn"
-                    title="作为完整页面打开正文"
+                    title={t.openRowTooltip}
                     onClick={() => void selectItem(row.block.id, 'page')}
                   >
-                    <ExternalLink size={12} /> 打开
+                    <ExternalLink size={12} /> {t.openRow}
                   </button>
                 </div>
               </td>
@@ -125,7 +127,7 @@ export function TableView({
                 <button
                   type="button"
                   className="icon-danger-btn"
-                  title="移入回收站"
+                  title={t.moveToTrash}
                   onClick={() => onDeleteRow(row.block.id)}
                 >
                   <Trash2 size={14} />
@@ -136,7 +138,7 @@ export function TableView({
           {rows.length === 0 && (
             <tr>
               <td colSpan={propertyDefs.length + 2} className="empty-table-row">
-                没有符合当前筛选条件的记录
+                {t.tableEmpty}
               </td>
             </tr>
           )}

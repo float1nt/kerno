@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { MarkdownImportAsset, MarkdownImportFile, NavItem } from '../../shared/types';
 import { apiClient } from '../api/client';
+import { useI18n } from '../i18n';
 import { useWorkspaceStore, type DropPlacement } from '../store/workspaceStore';
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg)$/i;
@@ -49,6 +50,7 @@ export function Sidebar() {
   const setSettingsOpen = useWorkspaceStore((s) => s.setSettingsOpen);
   const showToast = useWorkspaceStore((s) => s.showToast);
   const flushActiveEditor = useWorkspaceStore((s) => s.flushActiveEditor);
+  const { t } = useI18n();
 
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
@@ -85,10 +87,10 @@ export function Sidebar() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `private-notion-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `kerno-backup-${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
       URL.revokeObjectURL(url);
-      showToast('已下载 JSON 全量结构化备份');
+      showToast(t.toastJsonExported);
     } finally {
       setBusyAction(false);
     }
@@ -100,11 +102,9 @@ export function Sidebar() {
     try {
       await flushActiveEditor();
       const res = await apiClient.exportMarkdownDirectory();
-      showToast(
-        `已导出 ${res.page_count} 页面 / ${res.database_count} 数据库 / ${res.asset_count} 附件 → ${res.export_dir}`,
-      );
+      showToast(t.toastMdExported(res.page_count, res.database_count, res.asset_count, res.export_dir));
     } catch (err) {
-      showToast(`导出失败：${err instanceof Error ? err.message : String(err)}`);
+      showToast(t.toastExportFailed(err instanceof Error ? err.message : String(err)));
     } finally {
       setBusyAction(false);
     }
@@ -132,7 +132,7 @@ export function Sidebar() {
       }
 
       if (mdFiles.length === 0) {
-        showToast('未找到可导入的 .md / .markdown 文件');
+        showToast(t.toastNoMdFiles);
         return;
       }
 
@@ -141,11 +141,9 @@ export function Sidebar() {
       if (res.root_page_ids[0]) {
         await selectItem(res.root_page_ids[0], 'page');
       }
-      showToast(
-        `导入完成：${res.imported_pages} 页面、${res.imported_blocks} 块、自动建立 ${res.resolved_mentions} 条双向链接`,
-      );
+      showToast(t.toastMdImported(res.imported_pages, res.imported_blocks, res.resolved_mentions));
     } catch (err) {
-      showToast(`导入失败：${err instanceof Error ? err.message : String(err)}`);
+      showToast(t.toastImportFailed(err instanceof Error ? err.message : String(err)));
     } finally {
       setBusyAction(false);
       if (mdFileInputRef.current) mdFileInputRef.current.value = '';
@@ -245,7 +243,7 @@ export function Sidebar() {
               {item.type === 'page' && (
                 <button
                   type="button"
-                  title="新建子页面"
+                  title={t.newSubPage}
                   onClick={() => {
                     setCollapsed((prev) => ({ ...prev, [item.id]: false }));
                     void createPage(item.id);
@@ -254,7 +252,7 @@ export function Sidebar() {
                   <Plus size={13} />
                 </button>
               )}
-              <button type="button" title="移入回收站" onClick={() => void deleteItem(item.id)}>
+              <button type="button" title={t.moveToTrash} onClick={() => void deleteItem(item.id)}>
                 <Trash2 size={13} />
               </button>
             </div>
@@ -271,12 +269,12 @@ export function Sidebar() {
         <img src="/kerno-icon.svg" alt="Kerno" className="brand-dot" />
         <div>
           <div className="brand-name">Kerno</div>
-          <div className="brand-sub">Local-First SQLite</div>
+          <div className="brand-sub">{t.brandSub}</div>
         </div>
         <button
           type="button"
           className="brand-settings-btn"
-          title="设置与本地存储"
+          title={t.settingsTitle}
           onClick={() => setSettingsOpen(true)}
         >
           <Settings size={15} />
@@ -285,17 +283,17 @@ export function Sidebar() {
 
       <button type="button" className="sidebar-search-btn" onClick={() => setSearchOpen(true)}>
         <Search size={14} />
-        <span>全局检索...</span>
+        <span>{t.globalSearch}</span>
         <kbd>⌘K</kbd>
       </button>
 
       <div className="sidebar-section-header">
-        <span>工作区</span>
+        <span>{t.workspaceSection}</span>
         <div className="sidebar-create-btns">
-          <button type="button" title="新建页面" onClick={() => void createPage(null)}>
+          <button type="button" title={t.newPage} onClick={() => void createPage(null)}>
             <FilePlus size={14} />
           </button>
-          <button type="button" title="新建数据库" onClick={() => void createDatabase(null)}>
+          <button type="button" title={t.newDatabase} onClick={() => void createDatabase(null)}>
             <Database size={14} />
           </button>
         </div>
@@ -321,7 +319,7 @@ export function Sidebar() {
               if (currentDrag) void moveNavItem(currentDrag, null, 'after');
             }}
           >
-            松手移回工作区根目录
+            {t.dropToRoot}
           </div>
         )}
       </nav>
@@ -354,7 +352,7 @@ export function Sidebar() {
             setTrashOpen(!trashOpen);
           }}
         >
-          <Trash2 size={13} /> 回收站
+          <Trash2 size={13} /> {t.trash}
         </button>
         <button
           type="button"
@@ -365,14 +363,14 @@ export function Sidebar() {
             setExportMenuOpen((v) => !v);
           }}
         >
-          <FolderOutput size={13} /> {busyAction ? '处理中...' : '导入/导出'}
+          <FolderOutput size={13} /> {busyAction ? t.processing : t.importExport}
         </button>
       </div>
 
       {exportMenuOpen && (
         <div className="io-popover">
           <div className="trash-header">
-            <strong>Markdown 迁移与备份</strong>
+            <strong>{t.ioTitle}</strong>
             <button type="button" onClick={() => setExportMenuOpen(false)}>
               <X size={14} />
             </button>
@@ -388,8 +386,8 @@ export function Sidebar() {
             >
               <FolderUp size={15} />
               <div>
-                <strong>导入 Markdown 文件夹</strong>
-                <span>保留目录层级、附件与 [[双链]]</span>
+                <strong>{t.importFolderTitle}</strong>
+                <span>{t.importFolderSub}</span>
               </div>
             </button>
             <button
@@ -402,8 +400,8 @@ export function Sidebar() {
             >
               <Upload size={15} />
               <div>
-                <strong>导入单个或多个 .md 文件</strong>
-                <span>支持 GFM 任务列表、代码块与双链</span>
+                <strong>{t.importFilesTitle}</strong>
+                <span>{t.importFilesSub}</span>
               </div>
             </button>
             <div className="io-divider" />
@@ -414,15 +412,15 @@ export function Sidebar() {
             >
               <FolderOutput size={15} />
               <div>
-                <strong>导出到本地 Markdown 目录</strong>
-                <span>写入 data/exports/ 含层级 .md、表格与 assets</span>
+                <strong>{t.exportMdTitle}</strong>
+                <span>{t.exportMdSub}</span>
               </div>
             </button>
             <button type="button" className="io-menu-item" onClick={() => void handleExportJson()}>
               <Download size={15} />
               <div>
-                <strong>下载 JSON 全量备份</strong>
-                <span>包含数据库 Schema 与全部属性值</span>
+                <strong>{t.exportJsonTitle}</strong>
+                <span>{t.exportJsonSub}</span>
               </div>
             </button>
           </div>
@@ -432,31 +430,31 @@ export function Sidebar() {
       {trashOpen && (
         <div className="trash-popover">
           <div className="trash-header">
-            <strong>回收站 ({trashItems.length})</strong>
+            <strong>{t.trashHeader(trashItems.length)}</strong>
             <button type="button" onClick={() => setTrashOpen(false)}>
               <X size={14} />
             </button>
           </div>
           <div className="trash-list">
             {trashItems.length === 0 ? (
-              <div className="trash-empty">回收站为空</div>
+              <div className="trash-empty">{t.trashEmpty}</div>
             ) : (
-              trashItems.map((t) => (
-                <div key={t.id} className="trash-row">
+              trashItems.map((tItem) => (
+                <div key={tItem.id} className="trash-row">
                   <div className="trash-info">
-                    <span>{t.icon}</span>
-                    <span className="trash-title">{t.title}</span>
-                    {t.descendant_count > 0 && (
-                      <span className="trash-sub">含 {t.descendant_count} 块</span>
+                    <span>{tItem.icon}</span>
+                    <span className="trash-title">{tItem.title}</span>
+                    {tItem.descendant_count > 0 && (
+                      <span className="trash-sub">{t.trashSubBlocks(tItem.descendant_count)}</span>
                     )}
                   </div>
                   <button
                     type="button"
                     className="restore-btn"
-                    title="精准恢复子树与 FTS5 索引"
-                    onClick={() => void restoreItem(t.id)}
+                    title={t.restoreTooltip}
+                    onClick={() => void restoreItem(tItem.id)}
                   >
-                    <RotateCcw size={13} /> 恢复
+                    <RotateCcw size={13} /> {t.restore}
                   </button>
                 </div>
               ))

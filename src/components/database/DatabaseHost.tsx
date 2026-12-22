@@ -6,8 +6,9 @@ import {
   Filter,
   Link2,
   Plus,
+  Trash2,
   Undo2,
-  Zap,
+  X,
 } from 'lucide-react';
 import { v7 as uuidv7 } from 'uuid';
 import { generateKeyBetween } from 'fractional-indexing';
@@ -24,6 +25,7 @@ import type {
   ViewQueryResult,
 } from '../../../shared/types';
 import { apiClient } from '../../api/client';
+import { useI18n } from '../../i18n';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import { ViewTabsBar } from './ViewTabsBar';
 import { FilterBuilder } from './FilterBuilder';
@@ -39,6 +41,7 @@ interface DatabaseHostProps {
   mode?: DatabaseHostMode;
   initialViewId?: string | null;
   onActiveViewChange?: (viewId: string) => void;
+  onRemoveBlock?: () => void;
 }
 
 function countFilterRules(filter: FilterNode | null | undefined): number {
@@ -52,11 +55,15 @@ export function DatabaseHost({
   mode = 'page',
   initialViewId = null,
   onActiveViewChange,
+  onRemoveBlock,
 }: DatabaseHostProps) {
   const selectItem = useWorkspaceStore((s) => s.selectItem);
+  const deleteItem = useWorkspaceStore((s) => s.deleteItem);
+  const showToast = useWorkspaceStore((s) => s.showToast);
   const updatePageMeta = useWorkspaceStore((s) => s.updatePageMeta);
   const bumpDbVersion = useWorkspaceStore((s) => s.bumpDbVersion);
   const dbVersion = useWorkspaceStore((s) => s.dbVersionMap[dbId] ?? 0);
+  const { t } = useI18n();
 
   const [tableData, setTableData] = useState<ViewQueryResult | null>(null);
   const [boardData, setBoardData] = useState<BoardQueryResult | null>(null);
@@ -292,7 +299,11 @@ export function DatabaseHost({
     const sorted = [...views].sort((a, b) => (a.rank < b.rank ? -1 : 1));
     const lastRank = sorted.length > 0 ? sorted[sorted.length - 1].rank : null;
     const newId = uuidv7();
-    const labelMap = { table: '表格视图', board: '看板视图', calendar: '日历视图' };
+    const labelMap = {
+      table: t.defaultTableView,
+      board: t.defaultBoardView,
+      calendar: t.defaultCalendarView,
+    };
     const config: Record<string, unknown> = { sorts: [] };
     if (viewType === 'board' && selectProps[0]) config.group_by = selectProps[0].id;
     if (viewType === 'calendar' && dateProps[0]) config.date_prop_id = dateProps[0].id;
@@ -360,8 +371,8 @@ export function DatabaseHost({
         page_id: dbId,
         type: 'page',
         rank: finalRank,
-        content: { title: '新建记录', icon: '📄' },
-        plain_text: '新建记录',
+        content: { title: t.defaultNewRow, icon: '📄' },
+        plain_text: t.defaultNewRow,
         mentions: [],
       },
     ];
@@ -410,13 +421,13 @@ export function DatabaseHost({
     const lastRank = propertyDefs.length > 0 ? propertyDefs[propertyDefs.length - 1].rank : null;
     await handleSaveProperty({
       id: propId,
-      name: '状态',
+      name: t.defaultPropStatus,
       prop_type: 'select',
       config: {
         options: [
-          { id: `opt_${uuidv7().slice(-8)}`, label: '待办', color: '#e5e7eb' },
-          { id: `opt_${uuidv7().slice(-8)}`, label: '进行中', color: '#dbeafe' },
-          { id: `opt_${uuidv7().slice(-8)}`, label: '已完成', color: '#dcfce7' },
+          { id: `opt_${uuidv7().slice(-8)}`, label: t.defaultOptTodo, color: '#e5e7eb' },
+          { id: `opt_${uuidv7().slice(-8)}`, label: t.defaultOptDoing, color: '#dbeafe' },
+          { id: `opt_${uuidv7().slice(-8)}`, label: t.defaultOptDone, color: '#dcfce7' },
         ],
       },
       rank: generateKeyBetween(lastRank, null),
@@ -429,7 +440,7 @@ export function DatabaseHost({
     const lastRank = propertyDefs.length > 0 ? propertyDefs[propertyDefs.length - 1].rank : null;
     await handleSaveProperty({
       id: propId,
-      name: '日期',
+      name: t.defaultPropDate,
       prop_type: 'date',
       config: {},
       rank: generateKeyBetween(lastRank, null),
@@ -448,22 +459,22 @@ export function DatabaseHost({
 
   if (notFound) {
     return (
-      <div className="db-inline-missing">
-        <span>⚠️ 源数据库已删除或移入回收站</span>
+      <div className="db-inline-missing" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+        <span>⚠️ {t.dbDeleted}</span>
+        {onRemoveBlock && (
+          <button type="button" className="subtle-btn danger-text-btn" onClick={onRemoveBlock}>
+            <Trash2 size={12} /> {t.dbRemoveMissing}
+          </button>
+        )}
       </div>
     );
   }
 
   if (loading && !tableData && !boardData) {
-    return <div className="db-loading-box">正在加载数据库视图...</div>;
+    return <div className="db-loading-box">{t.dbLoading}</div>;
   }
 
   const dbBlock = tableData?.db ?? boardData?.db;
-  const queryMs = tableData?.query_ms ?? boardData?.query_ms ?? 0;
-  const totalCount =
-    tableData?.total ?? boardData?.columns.reduce((sum, c) => sum + c.total, 0) ?? 0;
-  const shownCount =
-    tableData?.rows.length ?? boardData?.columns.reduce((sum, c) => sum + c.rows.length, 0) ?? 0;
   const filterRuleCount = countFilterRules(activeFilter);
 
   const isEmbedded = mode === 'inline' || mode === 'linked';
@@ -477,14 +488,14 @@ export function DatabaseHost({
             type="button"
             className="db-collapse-btn"
             onClick={() => setCollapsed((v) => !v)}
-            title={collapsed ? '展开数据库' : '折叠数据库'}
+            title={collapsed ? t.dbExpand : t.dbCollapse}
           >
             {collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
           </button>
           <span className="db-embedded-icon">{dbIcon}</span>
           {mode === 'linked' && (
-            <span className="linked-view-tag" title="关联视图：与源数据库实时同步">
-              <Link2 size={11} /> 关联视图
+            <span className="linked-view-tag" title={t.dbLinkedTooltip}>
+              <Link2 size={11} /> {t.dbLinkedBadge}
             </span>
           )}
           <input
@@ -507,8 +518,8 @@ export function DatabaseHost({
                     page_id: dbBlock.page_id,
                     type: 'database',
                     rank: dbBlock.rank,
-                    content: { ...dbBlock.content, title: dbTitle || '未命名数据库' },
-                    plain_text: dbTitle || '未命名数据库',
+                    content: { ...dbBlock.content, title: dbTitle || t.untitledDb },
+                    plain_text: dbTitle || t.untitledDb,
                     mentions: [],
                   },
                 ],
@@ -519,11 +530,25 @@ export function DatabaseHost({
           <button
             type="button"
             className="subtle-btn"
-            title="全页打开此数据库"
+            title={t.dbOpenFullTooltip}
             onClick={() => void selectItem(dbId, 'database')}
           >
-            <ExternalLink size={12} /> 全页打开
+            <ExternalLink size={12} /> {t.dbOpenFull}
           </button>
+          {onRemoveBlock && (
+            <button
+              type="button"
+              className="subtle-btn danger-text-btn"
+              title={mode === 'linked' ? t.dbRemoveLinkedTooltip : t.dbDeleteInlineTooltip}
+              onClick={() => {
+                onRemoveBlock();
+                showToast(mode === 'linked' ? t.toastLinkedViewRemoved : t.toastMovedToTrash);
+              }}
+            >
+              {mode === 'linked' ? <X size={12} /> : <Trash2 size={12} />}
+              {mode === 'linked' ? t.dbRemoveLinked : t.dbDeleteInline}
+            </button>
+          )}
         </div>
       ) : (
         <div className="page-header" style={{ marginBottom: 12 }}>
@@ -550,8 +575,8 @@ export function DatabaseHost({
                       page_id: dbBlock.page_id,
                       type: 'database',
                       rank: dbBlock.rank,
-                      content: { ...dbBlock.content, title: dbTitle || '未命名数据库' },
-                      plain_text: dbTitle || '未命名数据库',
+                      content: { ...dbBlock.content, title: dbTitle || t.untitledDb },
+                      plain_text: dbTitle || t.untitledDb,
                       mentions: [],
                     },
                   ],
@@ -559,6 +584,17 @@ export function DatabaseHost({
                 );
               }}
             />
+            <button
+              type="button"
+              className="subtle-btn danger-text-btn"
+              title={t.dbDeleteInlineTooltip}
+              onClick={() => {
+                void deleteItem(dbId);
+                showToast(t.toastMovedToTrash);
+              }}
+            >
+              <Trash2 size={13} /> {t.dbDeleteInline}
+            </button>
           </div>
         </div>
       )}
@@ -581,13 +617,13 @@ export function DatabaseHost({
               {activeView?.view_type === 'board' && selectProps.length > 1 && (
                 <select
                   className="db-select-filter"
-                  title="看板分组字段"
+                  title={t.dbGroupByTitle}
                   value={resolvedGroupPropId}
                   onChange={(e) => updateActiveViewConfig({ group_by: e.target.value })}
                 >
                   {selectProps.map((p) => (
                     <option key={p.id} value={p.id}>
-                      按「{p.name}」分组
+                      {t.dbGroupByOpt(p.name)}
                     </option>
                   ))}
                 </select>
@@ -596,13 +632,13 @@ export function DatabaseHost({
               {activeView?.view_type === 'calendar' && dateProps.length > 1 && (
                 <select
                   className="db-select-filter"
-                  title="日历日期字段"
+                  title={t.dbDateFieldTitle}
                   value={resolvedDatePropId}
                   onChange={(e) => updateActiveViewConfig({ date_prop_id: e.target.value })}
                 >
                   {dateProps.map((p) => (
                     <option key={p.id} value={p.id}>
-                      按「{p.name}」排期
+                      {t.dbDateFieldOpt(p.name)}
                     </option>
                   ))}
                 </select>
@@ -613,32 +649,29 @@ export function DatabaseHost({
                 className={`subtle-btn ${filterOpen || filterRuleCount > 0 ? 'btn-active' : ''}`}
                 onClick={() => setFilterOpen((v) => !v)}
               >
-                <Filter size={13} /> 筛选{filterRuleCount > 0 ? ` (${filterRuleCount})` : ''}
+                <Filter size={13} /> {t.dbFilter}
+                {filterRuleCount > 0 ? ` (${filterRuleCount})` : ''}
               </button>
 
               {activeSorts.length > 0 && (
                 <button
                   type="button"
                   className="subtle-btn btn-active"
-                  title="点击清除当前排序"
+                  title={t.dbClearSortTooltip}
                   onClick={() => updateActiveViewConfig({ sorts: [] })}
                 >
-                  清除排序
+                  {t.dbClearSort}
                 </button>
               )}
-
-              <span className="query-perf-badge" title="两阶段参数化 SQL 实测耗时">
-                <Zap size={12} /> {shownCount}/{totalCount} 条 · {queryMs} ms
-              </span>
 
               <button
                 type="button"
                 className="subtle-btn"
                 disabled={undoStack.length === 0}
                 onClick={() => void handleUndo()}
-                title="基于 op_log 事务回滚最近一次修改"
+                title={t.dbUndoTooltip}
               >
-                <Undo2 size={13} /> 撤销 ({undoStack.length})
+                <Undo2 size={13} /> {t.dbUndo(undoStack.length)}
               </button>
 
               <button
@@ -646,11 +679,11 @@ export function DatabaseHost({
                 className="subtle-btn"
                 onClick={() => setSchemaModal({ open: true, editing: null })}
               >
-                <Plus size={13} /> 加列
+                <Plus size={13} /> {t.dbAddCol}
               </button>
 
               <button type="button" className="primary-btn" onClick={() => void handleAddRow()}>
-                <Plus size={13} /> 新建行
+                <Plus size={13} /> {t.dbNewRow}
               </button>
             </div>
           </div>
@@ -668,13 +701,13 @@ export function DatabaseHost({
           {activeView?.view_type === 'board' ? (
             !resolvedGroupPropId ? (
               <div className="view-empty-guide">
-                <p>看板视图需要至少一个「单选 (Select)」列用于分组。</p>
+                <p>{t.dbBoardNeedSelect}</p>
                 <button
                   type="button"
                   className="primary-btn"
                   onClick={() => void handleQuickCreateSelectProp()}
                 >
-                  <Plus size={14} /> 一键创建默认「状态」列
+                  <Plus size={14} /> {t.dbBoardCreateSelect}
                 </button>
               </div>
             ) : (
@@ -723,13 +756,13 @@ export function DatabaseHost({
           ) : activeView?.view_type === 'calendar' ? (
             !resolvedDatePropId ? (
               <div className="view-empty-guide">
-                <p>日历视图需要至少一个「日期 (Date)」列。</p>
+                <p>{t.dbCalendarNeedDate}</p>
                 <button
                   type="button"
                   className="primary-btn"
                   onClick={() => void handleQuickCreateDateProp()}
                 >
-                  <Plus size={14} /> 一键创建「日期」列
+                  <Plus size={14} /> {t.dbCalendarCreateDate}
                 </button>
               </div>
             ) : (

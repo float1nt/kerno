@@ -4,6 +4,7 @@ import { generateKeyBetween, generateNKeysBetween } from 'fractional-indexing';
 import type { ExternalChangePayload, NavItem, TrashItem } from '../../shared/types';
 import { apiClient } from '../api/client';
 import type { SaveStatus } from '../editor/syncController';
+import { getMessages, type Locale } from '../i18n';
 
 export type DropPlacement = 'before' | 'inside' | 'after';
 
@@ -39,6 +40,7 @@ interface WorkspaceState {
   trashOpen: boolean;
   settingsOpen: boolean;
   theme: 'light' | 'dark';
+  locale: Locale;
   fullWidth: boolean;
   tocOpen: boolean;
   saveStatus: SaveStatus;
@@ -60,6 +62,7 @@ interface WorkspaceState {
   setTrashOpen: (open: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
   toggleTheme: () => void;
+  setLocale: (locale: Locale) => Promise<void>;
   toggleFullWidth: () => void;
   toggleToc: () => void;
   setSaveStatus: (status: SaveStatus, opCount?: number) => void;
@@ -83,6 +86,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   trashOpen: false,
   settingsOpen: false,
   theme: loadPref<'light' | 'dark'>('kerno:theme', 'light'),
+  locale: loadPref<Locale>('kerno:locale', 'zh'),
   fullWidth: loadPref<string>('kerno:fullWidth', '0') === '1',
   tocOpen: loadPref<string>('kerno:tocOpen', '0') === '1',
   saveStatus: 'saved',
@@ -120,6 +124,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   async createPage(parentId = null) {
     await get().flushActiveEditor();
+    const t = getMessages(get().locale);
     const siblings = get()
       .navItems.filter((n) => n.nav_parent_id === parentId)
       .sort((a, b) => (a.rank < b.rank ? -1 : 1));
@@ -135,8 +140,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         page_id: parentId ?? id,
         type: 'page',
         rank,
-        content: { title: '无标题页面', icon: '📄' },
-        plain_text: '无标题页面',
+        content: { title: t.untitledPage, icon: '📄' },
+        plain_text: t.untitledPage,
         mentions: [],
       },
     ]);
@@ -148,6 +153,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   async createDatabase(parentId = null) {
     await get().flushActiveEditor();
+    const t = getMessages(get().locale);
     const siblings = get()
       .navItems.filter((n) => n.nav_parent_id === parentId)
       .sort((a, b) => (a.rank < b.rank ? -1 : 1));
@@ -168,21 +174,21 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         page_id: parentId ?? dbId,
         type: 'database',
         rank,
-        content: { title: '新建数据库', icon: '🗂️' },
-        plain_text: '新建数据库',
+        content: { title: t.newDatabase, icon: '🗂️' },
+        plain_text: t.newDatabase,
         mentions: [],
       },
       {
         op: 'upsert_property_def',
         id: pStatus,
         db_id: dbId,
-        name: '状态',
+        name: t.defaultPropStatus,
         prop_type: 'select',
         config: {
           options: [
-            { id: 'opt_todo', label: '待办', color: '#e5e7eb' },
-            { id: 'opt_doing', label: '进行中', color: '#dbeafe' },
-            { id: 'opt_done', label: '已完成', color: '#dcfce7' },
+            { id: 'opt_todo', label: t.defaultOptTodo, color: '#e5e7eb' },
+            { id: 'opt_doing', label: t.defaultOptDoing, color: '#dbeafe' },
+            { id: 'opt_done', label: t.defaultOptDone, color: '#dcfce7' },
           ],
         },
         rank: rp1,
@@ -191,7 +197,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         op: 'upsert_property_def',
         id: pPriority,
         db_id: dbId,
-        name: '优先级',
+        name: t.defaultPropPriority,
         prop_type: 'number',
         config: {},
         rank: rp2,
@@ -200,12 +206,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         op: 'upsert_property_def',
         id: pTags,
         db_id: dbId,
-        name: '标签',
+        name: t.defaultPropTags,
         prop_type: 'multi_select',
         config: {
           options: [
-            { id: 'tag_work', label: '工作', color: '#ede9fe' },
-            { id: 'tag_life', label: '生活', color: '#ffedd5' },
+            { id: 'tag_work', label: t.defaultTagWork, color: '#ede9fe' },
+            { id: 'tag_life', label: t.defaultTagLife, color: '#ffedd5' },
           ],
         },
         rank: rp3,
@@ -214,7 +220,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         op: 'upsert_view',
         id: uuidv7(),
         db_id: dbId,
-        name: '表格视图',
+        name: t.defaultTableView,
         view_type: 'table',
         config: { sorts: [] },
         rank: rv1,
@@ -356,6 +362,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({ theme: next });
   },
 
+  async setLocale(nextLocale) {
+    if (get().locale === nextLocale) return;
+    // 切换语言前先落盘当前编辑器草稿，避免 BlockNote 重载词典时丢失输入
+    await get().flushActiveEditor();
+    try {
+      localStorage.setItem('kerno:locale', nextLocale);
+    } catch {}
+    set({ locale: nextLocale });
+  },
+
   toggleFullWidth() {
     const next = !get().fullWidth;
     try {
@@ -430,6 +446,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
 
     const activeId = state.activeId;
+    const t = getMessages(state.locale);
     if (
       activeId &&
       state.activeType === 'page' &&
@@ -437,9 +454,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     ) {
       if (state.saveStatus === 'saved') {
         set((s) => ({ pageReloadKey: s.pageReloadKey + 1 }));
-        state.showToast('已同步外部 CLI 更新');
+        state.showToast(t.toastExternalSync);
       } else {
-        state.showToast('当前页面已被外部 CLI 更新，保存后可刷新查看');
+        state.showToast(t.toastExternalConflict);
       }
     }
   },

@@ -9,7 +9,9 @@
     "dev:web": "vite",
     "build": "tsc --noEmit && vite build",
     "test": "tsx --test server/engine.test.ts src/editor/treeDiff.test.ts",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "release:install": "bash scripts/install-macos.sh",
+    "release:install:fast": "bash scripts/install-macos.sh --fast"
   },
   "dependencies": {
     "@blocknote/core": "^0.24.0",

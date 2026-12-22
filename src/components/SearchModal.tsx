@@ -2,17 +2,18 @@ import { useEffect, useRef, useState } from 'react';
 import { Search, CornerDownLeft, X } from 'lucide-react';
 import type { SearchHit } from '../../shared/types';
 import { apiClient } from '../api/client';
+import { useI18n } from '../i18n';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
 export function SearchModal() {
   const open = useWorkspaceStore((s) => s.searchOpen);
   const setOpen = useWorkspaceStore((s) => s.setSearchOpen);
   const selectItem = useWorkspaceStore((s) => s.selectItem);
+  const { t } = useI18n();
 
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [selectedIdx, setSelectedIdx] = useState(0);
-  const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -33,7 +34,6 @@ export function SearchModal() {
       setQuery('');
       setHits([]);
       setSelectedIdx(0);
-      setLatencyMs(null);
       window.setTimeout(() => inputRef.current?.focus(), 20);
     }
   }, [open]);
@@ -43,18 +43,15 @@ export function SearchModal() {
     const trimmed = query.trim();
     if (!trimmed) {
       setHits([]);
-      setLatencyMs(null);
       return;
     }
     let cancelled = false;
-    const t0 = performance.now();
     apiClient
       .searchBlocks(trimmed, 25)
       .then((res) => {
         if (!cancelled) {
           setHits(res);
           setSelectedIdx(0);
-          setLatencyMs(Number((performance.now() - t0).toFixed(1)));
         }
       })
       .catch(console.error);
@@ -79,7 +76,7 @@ export function SearchModal() {
           <input
             ref={inputRef}
             className="search-input"
-            placeholder="输入任意 1~2 字中文或英文关键词（FTS5 毫秒检索）..."
+            placeholder={t.searchPlaceholder}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -95,7 +92,6 @@ export function SearchModal() {
               }
             }}
           />
-          {latencyMs !== null && <span className="search-latency">{latencyMs} ms</span>}
           <button type="button" className="search-close" onClick={() => setOpen(false)}>
             <X size={15} />
           </button>
@@ -103,9 +99,9 @@ export function SearchModal() {
 
         <div className="search-results">
           {query.trim() === '' ? (
-            <div className="search-hint">试试搜索：周报、预算、AI、OKR、FTS5 或任务名称</div>
+            <div className="search-hint">{t.searchHint}</div>
           ) : hits.length === 0 ? (
-            <div className="search-hint">未找到匹配块</div>
+            <div className="search-hint">{t.searchEmpty}</div>
           ) : (
             hits.map((hit, idx) => (
               <button
@@ -119,7 +115,7 @@ export function SearchModal() {
                   <span className="search-hit-page">
                     {hit.page_icon} {hit.page_title}
                   </span>
-                  <span className="search-hit-type">{hit.block_type}</span>
+                  <span className="search-hit-type">{t.blockTypeLabel(hit.block_type)}</span>
                 </div>
                 <div className="search-hit-snippet">{hit.snippet}</div>
               </button>
@@ -128,11 +124,11 @@ export function SearchModal() {
         </div>
 
         <div className="search-footer">
-          <span>↑↓ 选择</span>
+          <span>{t.searchNavSelect}</span>
           <span>
-            <CornerDownLeft size={11} /> 跳转
+            <CornerDownLeft size={11} /> {t.searchNavOpen}
           </span>
-          <span>ESC 关闭</span>
+          <span>ESC {t.searchNavClose}</span>
         </div>
       </div>
     </div>

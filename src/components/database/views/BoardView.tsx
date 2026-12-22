@@ -7,6 +7,7 @@ import type {
   PropertyDef,
   SortRule,
 } from '../../../../shared/types';
+import { useI18n } from '../../../i18n';
 import { useWorkspaceStore } from '../../../store/workspaceStore';
 import { msToUtcDateStr } from '../PropertyCell';
 
@@ -34,6 +35,7 @@ export function BoardView({
   onDeleteRow,
 }: BoardViewProps) {
   const selectItem = useWorkspaceStore((s) => s.selectItem);
+  const { t } = useI18n();
   const [dragInfo, setDragInfo] = useState<{ blockId: string; fromOptionId: string | null } | null>(
     null,
   );
@@ -89,7 +91,7 @@ export function BoardView({
     <div className="board-root">
       {hasCustomSorts && (
         <div className="board-sort-notice">
-          <Info size={13} /> 当前视图已启用排序：支持跨列拖拽改状态，清除排序后可自由拖拽列内卡片顺序。
+          <Info size={13} /> {t.boardSortNotice}
         </div>
       )}
 
@@ -127,7 +129,7 @@ export function BoardView({
               <div className="board-cards">
                 {col.rows.map((row) => {
                   const title = String(
-                    (row.block.content as { title?: string }).title || row.block.plain_text || '无标题',
+                    (row.block.content as { title?: string }).title || row.block.plain_text || t.untitled,
                   );
                   const cardDropClass =
                     !hasCustomSorts && hoverCard?.id === row.block.id
@@ -178,14 +180,14 @@ export function BoardView({
                         <div className="board-card-actions">
                           <button
                             type="button"
-                            title="打开正文"
+                            title={t.boardOpenCardTooltip}
                             onClick={() => void selectItem(row.block.id, 'page')}
                           >
                             <ExternalLink size={12} />
                           </button>
                           <button
                             type="button"
-                            title="移入回收站"
+                            title={t.moveToTrash}
                             onClick={() => onDeleteRow(row.block.id)}
                           >
                             <Trash2 size={12} />
@@ -212,7 +214,7 @@ export function BoardView({
                   void onAddCardInColumn(col.option_id, generateKeyBetween(lastRank, null));
                 }}
               >
-                <Plus size={13} /> 新建卡片
+                <Plus size={13} /> {t.boardAddCard}
               </button>
             </div>
           );

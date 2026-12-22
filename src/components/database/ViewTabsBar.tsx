@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Calendar, Columns3, Plus, Table2, Trash2 } from 'lucide-react';
 import type { DatabaseView, ViewType } from '../../../shared/types';
+import { useI18n } from '../../i18n';
 
 interface ViewTabsBarProps {
   views: DatabaseView[];
@@ -25,6 +26,7 @@ export function ViewTabsBar({
   onRename,
   onDelete,
 }: ViewTabsBarProps) {
+  const { t } = useI18n();
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
@@ -70,7 +72,7 @@ export function ViewTabsBar({
               <button
                 type="button"
                 className="view-tab-del"
-                title="删除当前视图"
+                title={t.viewDeleteTooltip}
                 onClick={(e) => {
                   e.stopPropagation();
                   void onDelete(v.id);
@@ -87,10 +89,10 @@ export function ViewTabsBar({
         <button
           type="button"
           className="view-add-btn"
-          title="新建视图投影"
+          title={t.viewAddTooltip}
           onClick={() => setAddMenuOpen((v) => !v)}
         >
-          <Plus size={13} /> 新增视图
+          <Plus size={13} /> {t.viewAddBtn}
         </button>
 
         {addMenuOpen && (
@@ -102,7 +104,7 @@ export function ViewTabsBar({
                 void onCreate('table');
               }}
             >
-              <Table2 size={14} /> 表格视图 (Table)
+              <Table2 size={14} /> {t.viewTypeTable}
             </button>
             <button
               type="button"
@@ -111,7 +113,7 @@ export function ViewTabsBar({
                 void onCreate('board');
               }}
             >
-              <Columns3 size={14} /> 看板视图 (Board)
+              <Columns3 size={14} /> {t.viewTypeBoard}
             </button>
             <button
               type="button"
@@ -120,7 +122,7 @@ export function ViewTabsBar({
                 void onCreate('calendar');
               }}
             >
-              <Calendar size={14} /> 日历视图 (Calendar)
+              <Calendar size={14} /> {t.viewTypeCalendar}
             </button>
           </div>
         )}

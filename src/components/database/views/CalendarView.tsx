@@ -1,8 +1,8 @@
 import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import type { HydratedRow } from '../../../../shared/types';
+import { useI18n } from '../../../i18n';
 import { useWorkspaceStore } from '../../../store/workspaceStore';
 
-const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 const DAY_MS = 86400_000;
 
 /** 严格按 UTC 零点计算月历 42 天网格边界，消除东八区等本地时区错一天问题 */
@@ -52,6 +52,7 @@ export function CalendarView({
   onAddEventOnDate,
 }: CalendarViewProps) {
   const selectItem = useWorkspaceStore((s) => s.selectItem);
+  const { t } = useI18n();
   const { days } = buildUtcMonthGrid(year, monthIndex);
   const todayKey = new Date().toISOString().slice(0, 10);
 
@@ -71,24 +72,22 @@ export function CalendarView({
   return (
     <div className="calendar-root">
       <div className="calendar-nav">
-        <strong className="calendar-month-label">
-          {year} 年 {monthIndex + 1} 月
-        </strong>
+        <strong className="calendar-month-label">{t.calendarMonthLabel(year, monthIndex)}</strong>
         <div className="calendar-nav-btns">
-          <button type="button" className="subtle-btn" onClick={prevMonth} title="上个月">
+          <button type="button" className="subtle-btn" onClick={prevMonth} title={t.calendarPrevMonth}>
             <ChevronLeft size={14} />
           </button>
           <button type="button" className="subtle-btn" onClick={goToday}>
-            今天
+            {t.calendarToday}
           </button>
-          <button type="button" className="subtle-btn" onClick={nextMonth} title="下个月">
+          <button type="button" className="subtle-btn" onClick={nextMonth} title={t.calendarNextMonth}>
             <ChevronRight size={14} />
           </button>
         </div>
       </div>
 
       <div className="calendar-grid">
-        {WEEKDAYS.map((w) => (
+        {t.calendarWeekdays.map((w) => (
           <div key={w} className="calendar-weekday">
             {w}
           </div>
@@ -114,7 +113,7 @@ export function CalendarView({
                 <button
                   type="button"
                   className="calendar-add-btn"
-                  title={`在 ${day.dateKey} 新建记录`}
+                  title={t.calendarAddOnDate(day.dateKey)}
                   onClick={() => void onAddEventOnDate(day.utcMs)}
                 >
                   <Plus size={12} />
@@ -124,7 +123,7 @@ export function CalendarView({
               <div className="calendar-events">
                 {dayRows.map((r) => {
                   const title = String(
-                    (r.block.content as { title?: string }).title || r.block.plain_text || '无标题',
+                    (r.block.content as { title?: string }).title || r.block.plain_text || t.untitled,
                   );
                   return (
                     <button

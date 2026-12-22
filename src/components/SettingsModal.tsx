@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Check, Copy, Cpu, HardDrive, Moon, Sun, Terminal, Trash2, X } from 'lucide-react';
+import { Check, Copy, Cpu, Globe, HardDrive, Moon, Sun, Terminal, Trash2, X } from 'lucide-react';
 import type { CliInfo, WorkspaceInfo } from '../../shared/types';
 import { apiClient } from '../api/client';
+import { useI18n } from '../i18n';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
 function formatBytes(bytes: number): string {
@@ -15,9 +16,11 @@ export function SettingsModal() {
   const setOpen = useWorkspaceStore((s) => s.setSettingsOpen);
   const theme = useWorkspaceStore((s) => s.theme);
   const toggleTheme = useWorkspaceStore((s) => s.toggleTheme);
+  const setLocale = useWorkspaceStore((s) => s.setLocale);
   const fullWidth = useWorkspaceStore((s) => s.fullWidth);
   const toggleFullWidth = useWorkspaceStore((s) => s.toggleFullWidth);
   const showToast = useWorkspaceStore((s) => s.showToast);
+  const { locale, t } = useI18n();
 
   const [info, setInfo] = useState<WorkspaceInfo | null>(null);
   const [cliInfo, setCliInfo] = useState<CliInfo | null>(null);
@@ -41,10 +44,10 @@ export function SettingsModal() {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
-      showToast('已复制到剪贴板');
+      showToast(t.toastCopied);
       window.setTimeout(() => setCopiedKey(null), 2000);
     } catch {
-      showToast('复制失败，请手动选中复制');
+      showToast(t.toastCopyFailed);
     }
   };
 
@@ -60,12 +63,12 @@ export function SettingsModal() {
       const res = await apiClient.gcAssets(graceDays);
       showToast(
         res.deleted_count > 0
-          ? `已清理 ${res.deleted_count} 个孤儿附件，释放 ${formatBytes(res.freed_bytes)}`
-          : `扫描 ${res.scanned} 个附件，无符合清理条件的孤儿文件`,
+          ? t.settingsGcToastCleaned(res.deleted_count, formatBytes(res.freed_bytes))
+          : t.settingsGcToastNone(res.scanned),
       );
       await loadInfo();
     } catch (err) {
-      showToast(`清理失败：${err instanceof Error ? err.message : String(err)}`);
+      showToast(t.settingsGcToastErr(err instanceof Error ? err.message : String(err)));
     } finally {
       setCleaning(false);
     }
@@ -73,9 +76,9 @@ export function SettingsModal() {
 
   return (
     <div className="modal-backdrop" onClick={() => setOpen(false)}>
-      <div className="schema-modal" style={{ width: 500 }} onClick={(e) => e.stopPropagation()}>
+      <div className="schema-modal" style={{ width: 520 }} onClick={(e) => e.stopPropagation()}>
         <div className="schema-modal-header">
-          <strong>Kerno 设置与本地存储</strong>
+          <strong>{t.settingsModalTitle}</strong>
           <button type="button" className="search-close" onClick={() => setOpen(false)}>
             <X size={16} />
           </button>
@@ -83,73 +86,99 @@ export function SettingsModal() {
 
         <div className="schema-modal-body">
           <div className="settings-section">
-            <div className="settings-section-title">外观与排版</div>
+            <div className="settings-section-title">
+              <Globe size={13} /> {t.settingsAppearance}
+            </div>
             <div className="settings-row">
               <div>
-                <strong>界面主题</strong>
-                <span>浅色 / 暗黑模式（同步适配块编辑器与多视图数据库）</span>
+                <strong>{t.settingsLanguage}</strong>
+                <span>{t.settingsLanguageSub}</span>
+              </div>
+              <div className="lang-segmented" role="group" aria-label={t.settingsLanguage}>
+                <button
+                  type="button"
+                  className={`lang-seg-btn ${locale === 'zh' ? 'active' : ''}`}
+                  onClick={() => void setLocale('zh')}
+                >
+                  {t.langZh}
+                </button>
+                <button
+                  type="button"
+                  className={`lang-seg-btn ${locale === 'en' ? 'active' : ''}`}
+                  onClick={() => void setLocale('en')}
+                >
+                  {t.langEn}
+                </button>
+              </div>
+            </div>
+            <div className="settings-row">
+              <div>
+                <strong>{t.settingsTheme}</strong>
+                <span>{t.settingsThemeSub}</span>
               </div>
               <button type="button" className="subtle-btn" onClick={toggleTheme}>
                 {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
-                {theme === 'dark' ? '切换浅色' : '切换暗黑'}
+                {theme === 'dark' ? t.settingsSwitchLight : t.settingsSwitchDark}
               </button>
             </div>
             <div className="settings-row">
               <div>
-                <strong>页面默认宽度</strong>
-                <span>宽表格/看板建议使用全宽模式</span>
+                <strong>{t.settingsWidth}</strong>
+                <span>{t.settingsWidthSub}</span>
               </div>
               <button type="button" className="subtle-btn" onClick={toggleFullWidth}>
-                {fullWidth ? '当前：全宽' : '当前：标准 (780px)'}
+                {fullWidth ? t.settingsWidthFullNow : t.settingsWidthStdNow}
               </button>
             </div>
           </div>
 
           <div className="settings-section">
             <div className="settings-section-title">
-              <Cpu size={13} /> 本地引擎与存储状态
+              <Cpu size={13} /> {t.settingsEngineTitle}
             </div>
             {info ? (
               <div className="storage-card">
                 <div className="storage-line">
-                  <span>运行内核</span>
+                  <span>{t.settingsRuntimeLabel}</span>
                   <strong>
-                    {info.runtime === 'tauri' ? 'Tauri v2 Native (Rust + rusqlite)' : 'Web Local (Node SQLite)'}
+                    {info.runtime === 'tauri' ? t.settingsRuntimeTauri : t.settingsRuntimeWeb}
                   </strong>
                 </div>
                 <div className="storage-line">
-                  <span>设备标识</span>
+                  <span>{t.settingsDeviceLabel}</span>
                   <code>{info.device_id}</code>
                 </div>
                 <div className="storage-line">
-                  <span>数据库文件</span>
+                  <span>{t.settingsDbPathLabel}</span>
                   <code className="path-code">{info.db_path}</code>
                 </div>
                 <div className="storage-line">
-                  <span>数据规模</span>
+                  <span>{t.settingsScaleLabel}</span>
                   <strong>
-                    {info.page_count} 页面/数据库 · {info.block_count} 块 · {formatBytes(info.db_size_bytes)}
+                    {t.settingsScaleVal(
+                      info.page_count,
+                      info.block_count,
+                      formatBytes(info.db_size_bytes),
+                    )}
                   </strong>
                 </div>
                 <div className="storage-line">
-                  <span>附件目录</span>
-                  <strong>
-                    {info.asset_count} 个去重文件 · {formatBytes(info.asset_bytes)}
-                  </strong>
+                  <span>{t.settingsAssetsLabel}</span>
+                  <strong>{t.settingsAssetsVal(info.asset_count, formatBytes(info.asset_bytes))}</strong>
                 </div>
               </div>
             ) : (
-              <div className="schema-hint">正在读取存储信息...</div>
+              <div className="schema-hint">{t.settingsLoadingInfo}</div>
             )}
           </div>
 
           {cliInfo && (
             <div className="settings-section">
               <div className="settings-section-title">
-                <Terminal size={13} /> 命令行工具（CLI）与 AI Agent 接入
+                <Terminal size={13} /> {t.settingsCliTitle}
               </div>
               <p className="schema-hint" style={{ margin: 0 }}>
-                同一二进制内置无头 CLI（无 MCP 上下文税，支持 `--json` / `--stdin` 与实时联动刷新）。
+                {t.settingsCliHint}
               </p>
               <div className="cli-cmd-box">
                 <code className="cli-cmd-text">{cliInfo.install_cmd}</code>
@@ -159,13 +188,12 @@ export function SettingsModal() {
                   onClick={() => void copyCommand('install', cliInfo.install_cmd)}
                 >
                   {copiedKey === 'install' ? <Check size={13} /> : <Copy size={13} />}
-                  {copiedKey === 'install' ? '已复制' : '复制安装'}
+                  {copiedKey === 'install' ? t.settingsCopied : t.settingsCopyInstall}
                 </button>
               </div>
               {cliInfo.is_dev_mode && (
                 <p className="schema-hint" style={{ margin: 0 }}>
-                  开发态提示：若使用 Release 版 CLI 访问当前开发库，请附加{' '}
-                  <code>KERNO_DATA_DIR="{cliInfo.data_dir}"</code>。
+                  {t.settingsCliDevHint(cliInfo.data_dir)}
                 </p>
               )}
             </div>
@@ -173,10 +201,10 @@ export function SettingsModal() {
 
           <div className="settings-section">
             <div className="settings-section-title">
-              <HardDrive size={13} /> 附件垃圾回收（GC）
+              <HardDrive size={13} /> {t.settingsGcTitle}
             </div>
             <p className="schema-hint" style={{ margin: 0 }}>
-              扫描未被引用的孤儿附件（自动保护回收站中仍被引用的图片，防止恢复时缺图）。
+              {t.settingsGcHint}
             </p>
             <div className="gc-actions">
               <button
@@ -185,7 +213,7 @@ export function SettingsModal() {
                 disabled={cleaning}
                 onClick={() => void runGc(7)}
               >
-                <Trash2 size={13} /> 安全清理（7 天前孤儿）
+                <Trash2 size={13} /> {t.settingsGcSafe}
               </button>
               <button
                 type="button"
@@ -193,16 +221,16 @@ export function SettingsModal() {
                 disabled={cleaning}
                 onClick={() => void runGc(0)}
               >
-                <Trash2 size={13} /> 立即清理全部孤儿
+                <Trash2 size={13} /> {t.settingsGcAll}
               </button>
             </div>
           </div>
         </div>
 
         <div className="schema-modal-footer">
-          <span className="schema-hint">Kerno v0.1 · Local-First</span>
+          <span className="schema-hint">{t.settingsFooterNote}</span>
           <button type="button" className="primary-btn" onClick={() => setOpen(false)}>
-            完成
+            {t.done}
           </button>
         </div>
       </div>

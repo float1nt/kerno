@@ -8,6 +8,7 @@ import type {
   PropertyValueInput,
 } from '../../../shared/types';
 import { apiClient } from '../../api/client';
+import { useI18n } from '../../i18n';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 
 interface PropertyCellProps {
@@ -35,6 +36,7 @@ export function PropertyCell({
   onCommitRelations,
   compact = false,
 }: PropertyCellProps) {
+  const { t } = useI18n();
   const cell = row.properties[prop.id];
 
   if (prop.prop_type === 'select') {
@@ -147,7 +149,7 @@ export function PropertyCell({
             <input
               type="date"
               className="cell-date-input cell-date-end"
-              title="结束日期（可选，用于跨日排期）"
+              title={t.endDateTooltip}
               value={endStr}
               min={startStr}
               onChange={(e) => {
@@ -180,7 +182,7 @@ export function PropertyCell({
           }}
         />
         {val && /^https?:\/\//i.test(val) && (
-          <a href={val} target="_blank" rel="noreferrer" className="url-open-icon" title="打开链接">
+          <a href={val} target="_blank" rel="noreferrer" className="url-open-icon" title={t.openLinkTooltip}>
             <ExternalLink size={12} />
           </a>
         )}
@@ -223,6 +225,7 @@ function RelationCell({
   onChange: (targets: Array<{ target_id: string; rank: string }>) => void;
 }) {
   const selectItem = useWorkspaceStore((s) => s.selectItem);
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [candidates, setCandidates] = useState<DatabaseRowOption[]>([]);
@@ -274,7 +277,7 @@ function RelationCell({
               className="relation-chip-link"
               onClick={() => void selectItem(rel.target_id, 'page')}
             >
-              <Link2 size={11} /> {rel.target_title || '无标题'}
+              <Link2 size={11} /> {rel.target_title || t.untitled}
             </button>
             <button
               type="button"
@@ -288,7 +291,7 @@ function RelationCell({
         <button
           type="button"
           className="relation-add-btn"
-          title={targetDbId ? '添加关联记录' : '请先在列设置中指定目标数据库'}
+          title={targetDbId ? t.addRelationTooltip : t.missingTargetDbTooltip}
           disabled={!targetDbId}
           onClick={() => setOpen((v) => !v)}
         >
@@ -301,7 +304,7 @@ function RelationCell({
           <div className="relation-popover-head">
             <input
               autoFocus
-              placeholder="搜索目标记录..."
+              placeholder={t.searchRelationPlaceholder}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -311,7 +314,7 @@ function RelationCell({
           </div>
           <div className="relation-popover-list">
             {candidates.length === 0 ? (
-              <div className="relation-empty">暂无可关联记录</div>
+              <div className="relation-empty">{t.emptyRelationCandidates}</div>
             ) : (
               candidates.map((c) => {
                 const checked = selectedIds.has(c.id);

@@ -18,11 +18,13 @@ import {
   Link2,
   Loader2,
   PlusCircle,
+  Quote,
 } from 'lucide-react';
 import { v7 as uuidv7 } from 'uuid';
 import { generateKeyBetween, generateNKeysBetween } from 'fractional-indexing';
 import type { BacklinkItem, BlockRow, MutationOp } from '../../shared/types';
 import { apiClient, resolveAssetUrl } from '../api/client';
+import { getBlockNoteDictionary, getMessages, useI18n, type Locale } from '../i18n';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { appBlockSchema } from './customBlocks';
 import { buildEditorDocumentFromRows } from './converters';
@@ -31,21 +33,8 @@ import type { BlockSnap, EditorBlockLike } from './treeDiff';
 
 const QUICK_ICONS = ['📄', '⚡', '📝', '🧠', '🧱', '🚀', '📌', '📚', '💡', '🎯'];
 
-/** 为内置斜杠菜单追加常用中文别名，输入 /待办 /标题 /代码 即可命中 */
-const ZH_SLASH_ALIASES: Record<string, string[]> = {
-  'Heading 1': ['标题1', '一级标题', 'bt1'],
-  'Heading 2': ['标题2', '二级标题', 'bt2'],
-  'Heading 3': ['标题3', '三级标题', 'bt3'],
-  'Bullet List': ['无序列表', '列表', 'lb'],
-  'Numbered List': ['有序列表', '编号', 'bh'],
-  'Check List': ['待办', '任务', 'todo', 'db'],
-  'Code Block': ['代码', '代码块', 'dm'],
-  Paragraph: ['段落', '正文', 'dl'],
-  Table: ['表格', 'bg'],
-  Image: ['图片', 'tp'],
-};
-
-function buildDefaultDatabaseSchemaOps(dbId: string): MutationOp[] {
+function buildDefaultDatabaseSchemaOps(dbId: string, locale: Locale): MutationOp[] {
+  const t = getMessages(locale);
   const pStatus = `p_${uuidv7()}`;
   const pPriority = `p_${uuidv7()}`;
   const pTags = `p_${uuidv7()}`;
@@ -57,13 +46,13 @@ function buildDefaultDatabaseSchemaOps(dbId: string): MutationOp[] {
       op: 'upsert_property_def',
       id: pStatus,
       db_id: dbId,
-      name: '状态',
+      name: t.defaultPropStatus,
       prop_type: 'select',
       config: {
         options: [
-          { id: 'opt_todo', label: '待办', color: '#e5e7eb' },
-          { id: 'opt_doing', label: '进行中', color: '#dbeafe' },
-          { id: 'opt_done', label: '已完成', color: '#dcfce7' },
+          { id: 'opt_todo', label: t.defaultOptTodo, color: '#e5e7eb' },
+          { id: 'opt_doing', label: t.defaultOptDoing, color: '#dbeafe' },
+          { id: 'opt_done', label: t.defaultOptDone, color: '#dcfce7' },
         ],
       },
       rank: rp1,
@@ -72,7 +61,7 @@ function buildDefaultDatabaseSchemaOps(dbId: string): MutationOp[] {
       op: 'upsert_property_def',
       id: pPriority,
       db_id: dbId,
-      name: '优先级',
+      name: t.defaultPropPriority,
       prop_type: 'number',
       config: {},
       rank: rp2,
@@ -81,12 +70,12 @@ function buildDefaultDatabaseSchemaOps(dbId: string): MutationOp[] {
       op: 'upsert_property_def',
       id: pTags,
       db_id: dbId,
-      name: '标签',
+      name: t.defaultPropTags,
       prop_type: 'multi_select',
       config: {
         options: [
-          { id: 'tag_work', label: '工作', color: '#ede9fe' },
-          { id: 'tag_life', label: '生活', color: '#ffedd5' },
+          { id: 'tag_work', label: t.defaultTagWork, color: '#ede9fe' },
+          { id: 'tag_life', label: t.defaultTagLife, color: '#ffedd5' },
         ],
       },
       rank: rp3,
@@ -95,7 +84,7 @@ function buildDefaultDatabaseSchemaOps(dbId: string): MutationOp[] {
       op: 'upsert_view',
       id: uuidv7(),
       db_id: dbId,
-      name: '表格视图',
+      name: t.defaultTableView,
       view_type: 'table',
       config: { sorts: [] },
       rank: rv1,
@@ -127,6 +116,7 @@ function InnerBlockNoteEditor({
   const theme = useWorkspaceStore((s) => s.theme);
   const fullWidth = useWorkspaceStore((s) => s.fullWidth);
   const tocOpen = useWorkspaceStore((s) => s.tocOpen);
+  const { locale, t } = useI18n();
 
   const pageMeta = page.content as { title?: string; icon?: string };
   const [title, setTitle] = useState(pageMeta.title || page.plain_text || '');
@@ -136,6 +126,7 @@ function InnerBlockNoteEditor({
 
   const editor = useCreateBlockNote({
     schema: appBlockSchema,
+    dictionary: getBlockNoteDictionary(locale),
     initialContent: (initialBlocks.length > 0 ? initialBlocks : undefined) as never,
     uploadFile: async (file: File) => {
       const res = await apiClient.uploadAsset(file);
@@ -220,8 +211,8 @@ function InnerBlockNoteEditor({
               page_id: page.page_id,
               type: 'page',
               rank: page.rank,
-              content: { ...page.content, title: nextTitle || '无标题页面', icon: nextIcon },
-              plain_text: nextTitle || '无标题页面',
+              content: { ...page.content, title: nextTitle || t.untitledPage, icon: nextIcon },
+              plain_text: nextTitle || t.untitledPage,
               mentions: [],
             },
           ],
@@ -241,7 +232,7 @@ function InnerBlockNoteEditor({
       const newBlock = {
         id: subId,
         type: 'subPage' as const,
-        props: { title: '新建子页面', icon: '📄' },
+        props: { title: t.defaultNewSubPage, icon: '📄' },
       };
       const currentBlock = atCursor
         ? editor.getTextCursorPosition().block
@@ -275,7 +266,7 @@ function InnerBlockNoteEditor({
     const newBlock = {
       id: dbId,
       type: 'inlineDatabase' as const,
-      props: { title: '未命名数据库', icon: '🗂️' },
+      props: { title: t.untitledDb, icon: '🗂️' },
     };
     const currentBlock = editor.getTextCursorPosition().block;
     const isEmptyPara =
@@ -290,10 +281,10 @@ function InnerBlockNoteEditor({
     }
 
     controllerRef.current?.markDirty();
-    await controllerRef.current?.flush(buildDefaultDatabaseSchemaOps(dbId));
+    await controllerRef.current?.flush(buildDefaultDatabaseSchemaOps(dbId, locale));
     bumpDbVersion(dbId);
     await refreshNav();
-  }, [editor, refreshNav, bumpDbVersion]);
+  }, [editor, refreshNav, bumpDbVersion, locale, t.untitledDb]);
 
   /** 插入关联数据库视图（Linked View） */
   const insertLinkedViewAtCursor = useCallback(() => {
@@ -315,19 +306,16 @@ function InnerBlockNoteEditor({
     controllerRef.current?.markDirty();
   }, [editor]);
 
-  /** 自定义 `/` 斜杠菜单项 */
+  /** 自定义 `/` 斜杠菜单项（纯净单语展示，同时保留双语搜索别名） */
   const getSlashMenuItems = useCallback(
     async (query: string): Promise<DefaultReactSuggestionItem[]> => {
-      const defaults = getDefaultReactSlashMenuItems(editor).map((item) => ({
-        ...item,
-        aliases: [...(item.aliases ?? []), ...(ZH_SLASH_ALIASES[item.title] ?? [])],
-      }));
+      const defaults = getDefaultReactSlashMenuItems(editor);
 
       const customItems: DefaultReactSuggestionItem[] = [
         {
-          title: '子页面 (Sub-page)',
-          subtext: '在当前位置嵌入一个独立子页面',
-          group: '工作区',
+          title: t.slashSubPageTitle,
+          subtext: t.slashSubPageSub,
+          group: t.slashGroupWorkspace,
           icon: <FilePlus2 size={16} />,
           aliases: ['page', 'subpage', '页面', '子页面', 'ym', 'zym'],
           onItemClick: () => {
@@ -335,9 +323,9 @@ function InnerBlockNoteEditor({
           },
         },
         {
-          title: '内嵌数据库 (Inline Database)',
-          subtext: '原地创建带状态/优先级/标签列的可编辑数据库',
-          group: '工作区',
+          title: t.slashInlineDbTitle,
+          subtext: t.slashInlineDbSub,
+          group: t.slashGroupWorkspace,
           icon: <Database size={16} />,
           aliases: ['db', 'database', '数据库', 'sjk', '看板'],
           onItemClick: () => {
@@ -345,9 +333,9 @@ function InnerBlockNoteEditor({
           },
         },
         {
-          title: '关联视图 (Linked View)',
-          subtext: '在当前页实时引用已有数据库的多视图投影',
-          group: '工作区',
+          title: t.slashLinkedViewTitle,
+          subtext: t.slashLinkedViewSub,
+          group: t.slashGroupWorkspace,
           icon: <Link2 size={16} />,
           aliases: ['linked', 'view', '关联', '关联视图', '引用视图', 'glst'],
           onItemClick: () => {
@@ -355,13 +343,25 @@ function InnerBlockNoteEditor({
           },
         },
         {
-          title: '提及页面 (@Mention)',
-          subtext: '插入页面双向链接',
-          group: '工作区',
+          title: t.slashMentionTitle,
+          subtext: t.slashMentionSub,
+          group: t.slashGroupWorkspace,
           icon: <AtSign size={16} />,
           aliases: ['mention', 'link', '双链', '引用', 'tj'],
           onItemClick: () => {
             editor.insertInlineContent(['@']);
+          },
+        },
+        {
+          title: t.slashQuoteTitle,
+          subtext: t.slashQuoteSub,
+          group: t.slashGroupWorkspace,
+          icon: <Quote size={16} />,
+          aliases: ['quote', 'blockquote', '引用', '引用块', 'yy'],
+          onItemClick: () => {
+            const currentBlock = editor.getTextCursorPosition().block;
+            editor.updateBlock(currentBlock, { type: 'quote' });
+            controllerRef.current?.markDirty();
           },
         },
       ];
@@ -370,7 +370,7 @@ function InnerBlockNoteEditor({
       if (!query.trim()) return allItems;
       return filterSuggestionItems(allItems, query);
     },
-    [editor, insertSubPageAtCursor, insertInlineDatabaseAtCursor, insertLinkedViewAtCursor],
+    [editor, insertSubPageAtCursor, insertInlineDatabaseAtCursor, insertLinkedViewAtCursor, t],
   );
 
   /** `@` 双向链接菜单项（支持模糊筛选与快速新建顶层页面并引用） */
@@ -385,8 +385,8 @@ function InnerBlockNoteEditor({
 
       const items: DefaultReactSuggestionItem[] = matched.slice(0, 12).map((n) => ({
         title: n.title,
-        subtext: n.type === 'database' ? '数据库' : '页面',
-        group: '链接到工作区页面',
+        subtext: n.type === 'database' ? t.mentionTypeDb : t.mentionTypePage,
+        group: t.mentionGroupWorkspace,
         icon: <span style={{ fontSize: 15 }}>{n.icon}</span>,
         onItemClick: () => {
           editor.insertInlineContent([
@@ -405,9 +405,9 @@ function InnerBlockNoteEditor({
       const exactExists = navItems.some((n) => n.title.toLowerCase() === q);
       if (trimmed.length > 0 && !exactExists) {
         items.push({
-          title: `创建并链接「${trimmed}」`,
-          subtext: '新建顶层页面并在当前位置插入双向链接',
-          group: '快速新建',
+          title: t.mentionCreateTitle(trimmed),
+          subtext: t.mentionCreateSub,
+          group: t.mentionGroupCreate,
           icon: <PlusCircle size={15} />,
           onItemClick: () => {
             void (async () => {
@@ -463,7 +463,7 @@ function InnerBlockNoteEditor({
               className="subtle-btn"
               onClick={() => void selectItem(parentDb.id, 'database')}
             >
-              <ArrowLeft size={13} /> 返回数据库「{parentDb.icon} {parentDb.title}」
+              <ArrowLeft size={13} /> {t.backToDb(parentDb.icon, parentDb.title)}
             </button>
           </div>
         )}
@@ -475,7 +475,7 @@ function InnerBlockNoteEditor({
               type="button"
               className="page-icon-btn"
               onClick={() => setIconPickerOpen((v) => !v)}
-              title="更换图标"
+              title={t.changeIcon}
             >
               {icon}
             </button>
@@ -502,7 +502,7 @@ function InnerBlockNoteEditor({
           <input
             className="page-title-input"
             value={title}
-            placeholder="无标题页面"
+            placeholder={t.untitledPage}
             onChange={(e) => {
               const v = e.target.value;
               setTitle(v);
@@ -511,13 +511,13 @@ function InnerBlockNoteEditor({
           />
 
           <div className="page-meta-bar">
-            <span>提示：输入 / 插入块或子页，输入 @ 关联页面</span>
+            <span>{t.editorHint}</span>
             <button
               type="button"
               className="subtle-btn"
               onClick={() => void insertSubPageAtCursor(false)}
             >
-              <FilePlus2 size={14} /> 插入子页面
+              <FilePlus2 size={14} /> {t.insertSubPage}
             </button>
           </div>
         </div>
@@ -549,7 +549,7 @@ function InnerBlockNoteEditor({
           <section className="backlinks-section">
             <div className="backlinks-header">
               <Link2 size={14} />
-              <span>反向链接 ({backlinks.length})</span>
+              <span>{t.backlinksHeader(backlinks.length)}</span>
             </div>
             <div className="backlinks-list">
               {backlinks.map((bl) => (
@@ -557,7 +557,12 @@ function InnerBlockNoteEditor({
                   key={`${bl.source_id}-${bl.link_type}`}
                   type="button"
                   className="backlink-item"
-                  onClick={() => void selectItem(bl.source_page_id, 'page')}
+                  onClick={() => {
+                    const targetType =
+                      useWorkspaceStore.getState().navItems.find((n) => n.id === bl.source_page_id)
+                        ?.type ?? 'page';
+                    void selectItem(bl.source_page_id, targetType);
+                  }}
                 >
                   <div className="backlink-page">
                     <span>{bl.source_page_icon}</span>
@@ -575,9 +580,9 @@ function InnerBlockNoteEditor({
 
       {tocOpen && (
         <aside className="toc-rail">
-          <div className="toc-title">页面大纲</div>
+          <div className="toc-title">{t.tocTitle}</div>
           {headings.length === 0 ? (
-            <div className="toc-empty">暂无标题块（输入 # 或 /标题）</div>
+            <div className="toc-empty">{t.tocEmpty}</div>
           ) : (
             <div className="toc-list">
               {headings.map((h) => (
@@ -603,6 +608,7 @@ function InnerBlockNoteEditor({
 
 export function PageEditor({ pageId }: { pageId: string }) {
   const pageReloadKey = useWorkspaceStore((s) => s.pageReloadKey);
+  const { locale, t } = useI18n();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [bundle, setBundle] = useState<{
@@ -643,18 +649,18 @@ export function PageEditor({ pageId }: { pageId: string }) {
   if (loading) {
     return (
       <div className="center-state">
-        <Loader2 size={20} className="spin" /> 正在按 page_id 边界加载块树...
+        <Loader2 size={20} className="spin" /> {t.loadingPage}
       </div>
     );
   }
   if (error || !bundle || !prepared) {
-    return <div className="center-state error-text">加载失败：{error || '页面不存在'}</div>;
+    return <div className="center-state error-text">{t.loadFailed(error || t.pageNotFound)}</div>;
   }
 
-  // key 含 pageReloadKey：当侧边栏拖拽移入/移出当前页子页时强制重建编辑器与 Baseline，防脏回写
+  // key 含 pageReloadKey 与 locale：切换语言或外部同步时强制重建编辑器词典与 Baseline
   return (
     <InnerBlockNoteEditor
-      key={`${bundle.page.id}:${pageReloadKey}`}
+      key={`${bundle.page.id}:${pageReloadKey}:${locale}`}
       page={bundle.page}
       initialBlocks={prepared.initialBlocks}
       initialBaseline={prepared.baseline}

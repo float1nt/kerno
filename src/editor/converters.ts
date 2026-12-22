@@ -1,3 +1,4 @@
+import { defaultBlockSpecs } from '@blocknote/core';
 import type { BlockRow } from '../../shared/types';
 import {
   extractBlockTextAndMentions,
@@ -6,20 +7,45 @@ import {
   type EditorBlockLike,
 } from './treeDiff';
 
-const SUPPORTED_EDITOR_TYPES = new Set([
-  'paragraph',
-  'heading',
-  'bulletListItem',
-  'numberedListItem',
-  'checkListItem',
-  'codeBlock',
-  'quote',
-  'table',
-  'image',
-  'video',
-  'audio',
-  'file',
-]);
+// 严格从 @blocknote/core 实际注册的 defaultBlockSpecs 派生 + 我们自定义注册的 quote，彻底杜绝 Schema 漂移导致白屏/黑屏
+const SUPPORTED_EDITOR_TYPES = new Set<string>([...Object.keys(defaultBlockSpecs), 'quote']);
+
+const ALLOWED_CODE_LANGUAGES = new Set<string>(
+  (defaultBlockSpecs.codeBlock.config.propSchema.language.values as readonly string[] | undefined) ?? [
+    'text',
+  ],
+);
+
+const CODE_LANG_ALIASES: Record<string, string> = {
+  sh: 'shellscript',
+  bash: 'shellscript',
+  zsh: 'shellscript',
+  shell: 'shellscript',
+  js: 'javascript',
+  ts: 'typescript',
+  py: 'python',
+  rs: 'rust',
+  md: 'markdown',
+  yml: 'yaml',
+  cs: 'csharp',
+  objc: 'objective-c',
+};
+
+function sanitizeBlockProps(
+  editorType: string,
+  rawProps: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  const props: Record<string, unknown> = rawProps ? { ...rawProps } : {};
+  if (editorType === 'heading') {
+    const rawLevel = Number(props.level ?? 1);
+    props.level = Number.isFinite(rawLevel) ? Math.min(Math.max(Math.round(rawLevel), 1), 3) : 1;
+  } else if (editorType === 'codeBlock') {
+    const rawLang = typeof props.language === 'string' ? props.language.trim().toLowerCase() : 'text';
+    const mapped = CODE_LANG_ALIASES[rawLang] ?? rawLang;
+    props.language = ALLOWED_CODE_LANGUAGES.has(mapped) ? mapped : 'text';
+  }
+  return props;
+}
 
 /**
  * 将 SQLite loadPage 返回的扁平 BlockRow[] 组装为 BlockNote 树结构 + Baseline 快照
@@ -100,7 +126,7 @@ export function buildEditorDocumentFromRows(
         editorBlock = {
           id: row.id,
           type: editorType,
-          props: c.props ?? {},
+          props: sanitizeBlockProps(editorType, c.props),
           content: inlineContent,
           children: buildChildren(row.id),
         };
