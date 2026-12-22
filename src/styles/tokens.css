@@ -43,9 +43,12 @@
   --warning-text: #b45309;
   --warning-soft: rgba(180, 83, 9, 0.10);
 
-  /* 5. Typography Scale */
-  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif;
+  /* 5. Typography Scale (Single unified stack across App, BlockNote, Mantine & Form Controls) */
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Segoe UI', sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --bn-font-family: var(--font-sans);
+  --mantine-font-family: var(--font-sans);
+  --mantine-font-family-monospace: var(--font-mono);
   --text-xs: 11.5px;
   --text-sm: 12.5px;
   --text-base: 14px;

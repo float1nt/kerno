@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Search, CornerDownLeft, X } from 'lucide-react';
+import { Search, X } from 'lucide-react';
 import type { SearchHit } from '../../shared/types';
 import { apiClient } from '../api/client';
 import { useI18n } from '../i18n';
+import { ICON_SIZE } from '../styles/tokens';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
 export function SearchModal() {
@@ -72,7 +73,7 @@ export function SearchModal() {
     <div className="modal-backdrop" onClick={() => setOpen(false)}>
       <div className="search-modal" onClick={(e) => e.stopPropagation()}>
         <div className="search-input-row">
-          <Search size={16} className="search-icon" />
+          <Search size={ICON_SIZE.md} className="search-icon" />
           <input
             ref={inputRef}
             className="search-input"
@@ -93,7 +94,7 @@ export function SearchModal() {
             }}
           />
           <button type="button" className="search-close" onClick={() => setOpen(false)}>
-            <X size={15} />
+            <X size={ICON_SIZE.md} />
           </button>
         </div>
 
@@ -124,11 +125,18 @@ export function SearchModal() {
         </div>
 
         <div className="search-footer">
-          <span>{t.searchNavSelect}</span>
-          <span>
-            <CornerDownLeft size={11} /> {t.searchNavOpen}
+          <span className="search-footer-item">
+            <kbd className="kbd-key">↑↓</kbd>
+            <span>{t.searchNavSelect}</span>
           </span>
-          <span>ESC {t.searchNavClose}</span>
+          <span className="search-footer-item">
+            <kbd className="kbd-key">↵</kbd>
+            <span>{t.searchNavOpen}</span>
+          </span>
+          <span className="search-footer-item">
+            <kbd className="kbd-key">ESC</kbd>
+            <span>{t.searchNavClose}</span>
+          </span>
         </div>
       </div>
     </div>

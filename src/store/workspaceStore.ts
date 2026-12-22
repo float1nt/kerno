@@ -8,6 +8,31 @@ import { getMessages, type Locale } from '../i18n';
 
 export type DropPlacement = 'before' | 'inside' | 'after';
 
+export interface HistoryEntry {
+  id: string;
+  type: 'page' | 'database';
+}
+
+const MAX_HISTORY = 100;
+
+function appendHistory(stack: HistoryEntry[], entry: HistoryEntry): HistoryEntry[] {
+  if (stack.length > 0 && stack[stack.length - 1].id === entry.id) {
+    return stack;
+  }
+  const next = [...stack, entry];
+  return next.length > MAX_HISTORY ? next.slice(next.length - MAX_HISTORY) : next;
+}
+
+function collectSubtreeIds(navItems: NavItem[], rootId: string): Set<string> {
+  const out = new Set<string>([rootId]);
+  for (const item of navItems) {
+    if (isDescendantInNav(navItems, rootId, item.id)) {
+      out.add(item.id);
+    }
+  }
+  return out;
+}
+
 function isDescendantInNav(navItems: NavItem[], ancestorId: string, candidateId: string): boolean {
   const map = new Map(navItems.map((n) => [n.id, n]));
   let cur: string | null = candidateId;
@@ -29,10 +54,26 @@ function loadPref<T extends string>(key: string, fallback: T): T {
   }
 }
 
+export interface BreadcrumbOverride {
+  icon: string;
+  title: string;
+  parent?: { id: string; icon: string; title: string };
+}
+
+export interface EditorActionHandle {
+  undo: () => void;
+  redo: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+}
+
 interface WorkspaceState {
   navItems: NavItem[];
   activeId: string | null;
   activeType: 'page' | 'database';
+  backStack: HistoryEntry[];
+  forwardStack: HistoryEntry[];
+  deletedIds: Set<string>;
   pageReloadKey: number;
   dbVersionMap: Record<string, number>;
   trashItems: TrashItem[];
@@ -47,11 +88,18 @@ interface WorkspaceState {
   lastOpCount: number;
   toastMessage: string | null;
   flushHandler: (() => Promise<void>) | null;
+  editorActions: EditorActionHandle | null;
+  activeBreadcrumb: BreadcrumbOverride | null;
 
   init: () => Promise<void>;
   refreshNav: () => Promise<void>;
   refreshTrash: () => Promise<void>;
   selectItem: (id: string, type?: 'page' | 'database') => Promise<void>;
+  goBack: () => Promise<void>;
+  goForward: () => Promise<void>;
+  notifyContainersDeleted: (ids: string[]) => void;
+  notifyContainersRestored: (ids: string[]) => void;
+  recoverFromMissingPage: (missingId: string) => Promise<void>;
   createPage: (parentId?: string | null) => Promise<string>;
   createDatabase: (parentId?: string | null) => Promise<string>;
   moveNavItem: (dragId: string, targetId: string | null, placement: DropPlacement) => Promise<void>;
@@ -69,6 +117,8 @@ interface WorkspaceState {
   bumpDbVersion: (dbId: string) => void;
   showToast: (msg: string) => void;
   registerFlushHandler: (fn: (() => Promise<void>) | null) => void;
+  registerEditorActions: (actions: EditorActionHandle | null) => void;
+  setActiveBreadcrumb: (crumb: BreadcrumbOverride | null) => void;
   flushActiveEditor: () => Promise<void>;
   handleExternalChange: (payload: ExternalChangePayload) => Promise<void>;
 }
@@ -79,6 +129,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   navItems: [],
   activeId: null,
   activeType: 'page',
+  backStack: [],
+  forwardStack: [],
+  deletedIds: new Set<string>(),
   pageReloadKey: 0,
   dbVersionMap: {},
   trashItems: [],
@@ -93,6 +146,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   lastOpCount: 0,
   toastMessage: null,
   flushHandler: null,
+  editorActions: null,
+  activeBreadcrumb: null,
 
   async init() {
     const navItems = await apiClient.getNavTree();
@@ -115,14 +170,162 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   async selectItem(id, explicitType) {
-    if (get().activeId === id) return;
+    if (get().activeId === id || get().deletedIds.has(id)) return;
+    const prevId = get().activeId;
+    const prevType = get().activeType;
     await get().flushActiveEditor();
+    // 防止在正文刚删掉子页面块后 150ms 窗口内误点该子页面导致 Page not found
+    if (get().deletedIds.has(id)) return;
     const nav = get().navItems.find((n) => n.id === id);
     const resolvedType = explicitType ?? nav?.type ?? 'page';
-    set({ activeId: id, activeType: resolvedType, saveStatus: 'saved' });
+    set((s) => ({
+      activeId: id,
+      activeType: resolvedType,
+      saveStatus: 'saved',
+      backStack:
+        prevId && prevId !== id && !s.deletedIds.has(prevId)
+          ? appendHistory(s.backStack, { id: prevId, type: prevType })
+          : s.backStack,
+      forwardStack: [],
+    }));
+  },
+
+  async goBack() {
+    const state = get();
+    if (state.backStack.length === 0) return;
+    await state.flushActiveEditor();
+
+    const cur = get();
+    const stack = [...cur.backStack];
+    let target: HistoryEntry | undefined;
+    while (stack.length > 0) {
+      const candidate = stack.pop()!;
+      if (candidate.id !== cur.activeId && !cur.deletedIds.has(candidate.id)) {
+        target = candidate;
+        break;
+      }
+    }
+    if (!target) {
+      set({ backStack: [] });
+      return;
+    }
+
+    const nav = cur.navItems.find((n) => n.id === target!.id);
+    set((s) => ({
+      activeId: target!.id,
+      activeType: nav?.type ?? target!.type,
+      saveStatus: 'saved',
+      backStack: stack,
+      forwardStack:
+        s.activeId && !s.deletedIds.has(s.activeId)
+          ? appendHistory(s.forwardStack, { id: s.activeId, type: s.activeType })
+          : s.forwardStack,
+    }));
+  },
+
+  async goForward() {
+    const state = get();
+    if (state.forwardStack.length === 0) return;
+    await state.flushActiveEditor();
+
+    const cur = get();
+    const stack = [...cur.forwardStack];
+    let target: HistoryEntry | undefined;
+    while (stack.length > 0) {
+      const candidate = stack.pop()!;
+      if (candidate.id !== cur.activeId && !cur.deletedIds.has(candidate.id)) {
+        target = candidate;
+        break;
+      }
+    }
+    if (!target) {
+      set({ forwardStack: [] });
+      return;
+    }
+
+    const nav = cur.navItems.find((n) => n.id === target!.id);
+    set((s) => ({
+      activeId: target!.id,
+      activeType: nav?.type ?? target!.type,
+      saveStatus: 'saved',
+      forwardStack: stack,
+      backStack:
+        s.activeId && !s.deletedIds.has(s.activeId)
+          ? appendHistory(s.backStack, { id: s.activeId, type: s.activeType })
+          : s.backStack,
+    }));
+  },
+
+  notifyContainersDeleted(ids) {
+    if (ids.length === 0) return;
+    set((s) => {
+      const removed = new Set<string>();
+      for (const id of ids) {
+        for (const sub of collectSubtreeIds(s.navItems, id)) {
+          removed.add(sub);
+        }
+      }
+      const nextDeleted = new Set(s.deletedIds);
+      for (const id of removed) nextDeleted.add(id);
+      return {
+        deletedIds: nextDeleted,
+        navItems: s.navItems.filter((n) => !removed.has(n.id)),
+        backStack: s.backStack.filter((h) => !removed.has(h.id)),
+        forwardStack: s.forwardStack.filter((h) => !removed.has(h.id)),
+      };
+    });
+  },
+
+  notifyContainersRestored(ids) {
+    if (ids.length === 0) return;
+    set((s) => {
+      const nextDeleted = new Set(s.deletedIds);
+      for (const id of ids) nextDeleted.delete(id);
+      return { deletedIds: nextDeleted };
+    });
+  },
+
+  async recoverFromMissingPage(missingId) {
+    const nextDeleted = new Set(get().deletedIds);
+    nextDeleted.add(missingId);
+    set((s) => ({
+      deletedIds: nextDeleted,
+      backStack: s.backStack.filter((h) => h.id !== missingId),
+      forwardStack: s.forwardStack.filter((h) => h.id !== missingId),
+    }));
+
+    await get().refreshNav();
+    const cur = get();
+    if (cur.activeId !== missingId) return;
+
+    const navMap = new Map(cur.navItems.map((n) => [n.id, n]));
+    const remainingBack = [...cur.backStack];
+    let fallback: HistoryEntry | null = null;
+    while (remainingBack.length > 0) {
+      const candidate = remainingBack.pop()!;
+      const nav = navMap.get(candidate.id);
+      if (nav) {
+        fallback = { id: nav.id, type: nav.type };
+        break;
+      }
+    }
+    if (!fallback && cur.navItems[0]) {
+      fallback = { id: cur.navItems[0].id, type: cur.navItems[0].type };
+    }
+
+    set({
+      activeId: fallback?.id ?? null,
+      activeType: fallback?.type ?? 'page',
+      backStack: remainingBack,
+      saveStatus: 'saved',
+    });
+    const t = getMessages(cur.locale);
+    cur.showToast(t.toastPageDeletedRedirect);
   },
 
   async createPage(parentId = null) {
+    const prevId = get().activeId;
+    const prevType = get().activeType;
     await get().flushActiveEditor();
     const t = getMessages(get().locale);
     const siblings = get()
@@ -147,11 +350,22 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     ]);
 
     await get().refreshNav();
-    set({ activeId: id, activeType: 'page', saveStatus: 'saved' });
+    set((s) => ({
+      activeId: id,
+      activeType: 'page',
+      saveStatus: 'saved',
+      backStack:
+        prevId && prevId !== id && !s.deletedIds.has(prevId)
+          ? appendHistory(s.backStack, { id: prevId, type: prevType })
+          : s.backStack,
+      forwardStack: [],
+    }));
     return id;
   },
 
   async createDatabase(parentId = null) {
+    const prevId = get().activeId;
+    const prevType = get().activeType;
     await get().flushActiveEditor();
     const t = getMessages(get().locale);
     const siblings = get()
@@ -228,7 +442,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     ]);
 
     await get().refreshNav();
-    set({ activeId: dbId, activeType: 'database', saveStatus: 'saved' });
+    set((s) => ({
+      activeId: dbId,
+      activeType: 'database',
+      saveStatus: 'saved',
+      backStack:
+        prevId && prevId !== dbId && !s.deletedIds.has(prevId)
+          ? appendHistory(s.backStack, { id: prevId, type: prevType })
+          : s.backStack,
+      forwardStack: [],
+    }));
     return dbId;
   },
 
@@ -309,16 +532,63 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   async deleteItem(id) {
-    await get().flushActiveEditor();
-    const target = get().navItems.find((n) => n.id === id);
+    const beforeNav = get().navItems;
+    const target = beforeNav.find((n) => n.id === id);
+    const subtreeIds = collectSubtreeIds(beforeNav, id);
+    const parentId = target?.nav_parent_id ?? null;
+
+    // 仅在当前编辑页不属于待删除子树时才 flush，避免对即将删除的页面回写
+    const initialActiveId = get().activeId;
+    if (initialActiveId && !subtreeIds.has(initialActiveId)) {
+      await get().flushActiveEditor();
+    }
+
+    set((s) => {
+      const nextDeleted = new Set(s.deletedIds);
+      for (const sid of subtreeIds) nextDeleted.add(sid);
+      return {
+        deletedIds: nextDeleted,
+        backStack: s.backStack.filter((h) => !subtreeIds.has(h.id)),
+        forwardStack: s.forwardStack.filter((h) => !subtreeIds.has(h.id)),
+      };
+    });
+
     await apiClient.applyOps([{ op: 'soft_delete_block', id }]);
     await get().refreshNav();
     await get().refreshTrash();
-    const activeId = get().activeId;
-    if (activeId === id) {
-      const next = get().navItems[0] ?? null;
-      set({ activeId: next?.id ?? null, activeType: next?.type ?? 'page' });
-    } else if (activeId && target?.page_id === activeId) {
+
+    const cur = get();
+    const activeId = cur.activeId;
+    if (activeId && subtreeIds.has(activeId)) {
+      const navMap = new Map(cur.navItems.map((n) => [n.id, n]));
+      let next: HistoryEntry | null = null;
+      let nextBack = [...cur.backStack];
+
+      // 优先回到父页面（删除子页面后体验最自然），其次历史栈最近有效页，最后工作区首项
+      if (parentId && navMap.has(parentId)) {
+        const p = navMap.get(parentId)!;
+        next = { id: p.id, type: p.type };
+      } else {
+        while (nextBack.length > 0) {
+          const cand = nextBack.pop()!;
+          const found = navMap.get(cand.id);
+          if (found) {
+            next = { id: found.id, type: found.type };
+            break;
+          }
+        }
+        if (!next && cur.navItems[0]) {
+          next = { id: cur.navItems[0].id, type: cur.navItems[0].type };
+        }
+      }
+
+      set({
+        activeId: next?.id ?? null,
+        activeType: next?.type ?? 'page',
+        backStack: nextBack,
+        saveStatus: 'saved',
+      });
+    } else if (activeId && (target?.page_id === activeId || target?.nav_parent_id === activeId)) {
       set((s) => ({ pageReloadKey: s.pageReloadKey + 1 }));
     }
   },
@@ -327,7 +597,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     await apiClient.applyOps([{ op: 'restore_block', id }]);
     await get().refreshNav();
     await get().refreshTrash();
-    set((s) => ({ pageReloadKey: s.pageReloadKey + 1 }));
+    set((s) => {
+      const liveIds = new Set(s.navItems.map((n) => n.id));
+      const nextDeleted = new Set(s.deletedIds);
+      nextDeleted.delete(id);
+      for (const liveId of liveIds) nextDeleted.delete(liveId);
+      return {
+        deletedIds: nextDeleted,
+        pageReloadKey: s.pageReloadKey + 1,
+      };
+    });
   },
 
   async updatePageMeta(id, title, icon) {
@@ -415,6 +694,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   registerFlushHandler(fn) {
     set({ flushHandler: fn });
+  },
+
+  registerEditorActions(actions) {
+    set({ editorActions: actions });
+  },
+
+  setActiveBreadcrumb(crumb) {
+    set({ activeBreadcrumb: crumb });
   },
 
   async flushActiveEditor() {

@@ -5,6 +5,7 @@ import { generateKeyBetween } from 'fractional-indexing';
 import type { PropertyDef, PropType, SelectOption } from '../../../shared/types';
 import { useI18n } from '../../i18n';
 import { useWorkspaceStore } from '../../store/workspaceStore';
+import { KernoSelect } from '../ui/KernoSelect';
 
 const PROP_TYPE_KEYS: PropType[] = [
   'text',
@@ -140,22 +141,18 @@ export function PropertySchemaModal({
             />
           </label>
 
-          <label className="schema-field">
+          <div className="schema-field">
             <span>{t.schemaDataType}</span>
-            <select
+            <KernoSelect
+              variant="field"
               value={propType}
-              onChange={(e) => setPropType(e.target.value as PropType)}
-            >
-              {PROP_TYPE_KEYS.map((key) => (
-                <option key={key} value={key}>
-                  {t.propTypes[key]}
-                </option>
-              ))}
-            </select>
+              options={PROP_TYPE_KEYS.map((key) => ({ value: key, label: t.propTypes[key] }))}
+              onChange={(v) => setPropType(v as PropType)}
+            />
             {editingProp && propType !== editingProp.prop_type && (
               <small className="schema-hint schema-hint-warn">{t.schemaTypeConvertHint}</small>
             )}
-          </label>
+          </div>
 
           {needsOptions && (
             <div className="schema-field">
@@ -214,16 +211,18 @@ export function PropertySchemaModal({
           )}
 
           {propType === 'relation' && (
-            <label className="schema-field">
+            <div className="schema-field">
               <span>{t.schemaTargetDb}</span>
-              <select value={targetDbId} onChange={(e) => setTargetDbId(e.target.value)}>
-                {databases.map((db) => (
-                  <option key={db.id} value={db.id}>
-                    {db.icon} {db.title} {db.id === dbId ? t.schemaCurrentDbSuffix : ''}
-                  </option>
-                ))}
-              </select>
-            </label>
+              <KernoSelect
+                variant="field"
+                value={targetDbId}
+                options={databases.map((db) => ({
+                  value: db.id,
+                  label: `${db.icon} ${db.title}${db.id === dbId ? t.schemaCurrentDbSuffix : ''}`,
+                }))}
+                onChange={(v) => setTargetDbId(v)}
+              />
+            </div>
           )}
         </div>
 

@@ -14,6 +14,28 @@ body,
   color: var(--text);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* 强制所有表单控件与编辑器继承同一套全局字体栈，杜绝原生 input/select/button 回退到不一致的系统字体 */
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  color: inherit;
+  -webkit-font-smoothing: antialiased;
+}
+
+code,
+pre,
+kbd {
+  font-family: var(--font-mono);
+}
+
+.bn-container {
+  --bn-font-family: var(--font-sans);
+  font-family: var(--font-sans);
 }
 
 .app-shell {
@@ -32,6 +54,7 @@ body,
   flex-direction: column;
   padding: 12px 8px;
   position: relative;
+  z-index: 30;
   user-select: none;
 }
 
@@ -223,17 +246,17 @@ body,
 /* Trash Popover */
 .trash-popover {
   position: absolute;
-  left: 12px;
+  left: 8px;
+  right: 8px;
   bottom: 52px;
-  width: 280px;
   max-height: 320px;
-  background: #fff;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.12);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
   display: flex;
   flex-direction: column;
-  z-index: 40;
+  z-index: 50;
 }
 .trash-header {
   display: flex;
@@ -244,10 +267,22 @@ body,
   font-size: 13px;
 }
 .trash-header button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-height-xs);
+  height: var(--control-height-xs);
+  padding: 0;
   border: none;
+  border-radius: var(--radius-xs);
   background: transparent;
   cursor: pointer;
   color: var(--text-muted);
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+.trash-header button:hover {
+  background: var(--bg-hover);
+  color: var(--text);
 }
 .trash-list {
   overflow-y: auto;
@@ -300,9 +335,9 @@ body,
   white-space: nowrap;
 }
 .restore-btn:hover {
-  background: #eff6ff;
+  background: var(--accent-soft);
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* ==================== Main Pane ==================== */
@@ -311,6 +346,9 @@ body,
   display: flex;
   flex-direction: column;
   min-width: 0;
+  position: relative;
+  z-index: 1;
+  isolation: isolate;
 }
 
 .topbar {
@@ -323,11 +361,58 @@ body,
   font-size: 13px;
 }
 
+.topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.topbar-nav-history {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.topbar-icon-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+  pointer-events: none;
+}
+
 .topbar-breadcrumb {
   display: flex;
   align-items: center;
   gap: 6px;
   font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.breadcrumb-parent-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: inherit;
+  font-weight: 500;
+  padding: 2px 6px;
+  margin-left: -6px;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+.breadcrumb-parent-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.breadcrumb-sep {
+  color: var(--text-muted);
+  opacity: 0.55;
 }
 
 .status-pill {
@@ -364,7 +449,7 @@ body,
 .page-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: 32px 24px 96px;
+  padding: 32px 60px 96px;
 }
 
 .page-container {
@@ -604,7 +689,17 @@ body,
 }
 
 .editor-surface {
-  margin-left: -46px; /* 对齐 BlockNote 左侧块手柄与标题左边缘 */
+  margin-inline: -54px; /* 左右对称抵消 BlockNote .bn-editor 的 54px 水平内边距，保证正文与标题左右完全对齐且对称 */
+}
+.editor-surface .bn-container,
+.editor-surface .bn-container[data-color-scheme='dark'],
+.editor-surface .bn-container[data-color-scheme='light'] {
+  --bn-colors-editor-background: transparent;
+  --bn-colors-editor-text: var(--text);
+}
+.editor-surface .bn-editor {
+  background-color: transparent;
+  border-radius: 0;
 }
 
 /* 协调 Notion 风格排版字号比例（覆盖 BlockNote 默认过大的 3em/2em 标题） */
@@ -880,6 +975,7 @@ body,
 }
 
 .title-cell-inner {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -894,25 +990,30 @@ body,
   min-width: 160px;
 }
 .open-row-btn {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  border: 1px solid var(--border);
-  background: #fff;
-  color: var(--text-muted);
-  border-radius: 4px;
-  padding: 2px 6px;
-  font-size: 11px;
+  gap: 4px;
+  height: 24px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  border-radius: var(--radius-xs);
+  padding: 0 7px;
+  font-size: 11.5px;
+  font-weight: 500;
   cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.12s;
-}
-tr:hover .open-row-btn {
-  opacity: 1;
+  box-shadow: var(--shadow-sm);
+  z-index: 2;
+  transition: color var(--transition-fast), border-color var(--transition-fast), background var(--transition-fast);
 }
 .open-row-btn:hover {
-  color: var(--accent);
+  color: var(--accent-text);
   border-color: var(--accent);
+  background: var(--bg-elevated);
 }
 
 .cell-select {
@@ -928,6 +1029,61 @@ tr:hover .open-row-btn {
   outline: none;
   background: transparent;
   font-size: 13px;
+  color: var(--text);
+  -moz-appearance: textfield;
+}
+.cell-num-input::-webkit-inner-spin-button,
+.cell-num-input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+/* 数据库行记录详情页属性面板（Notion 风格键值对） */
+.row-props-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 0 16px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--border);
+}
+.row-prop-line {
+  display: grid;
+  grid-template-columns: 148px minmax(0, 1fr);
+  align-items: center;
+  min-height: 34px;
+  gap: 12px;
+}
+.row-prop-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-muted);
+  font-size: 13px;
+  padding: 4px 6px;
+  border-radius: var(--radius-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row-prop-label svg {
+  flex-shrink: 0;
+  opacity: 0.78;
+}
+.row-prop-value {
+  display: flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 2px 8px;
+  border-radius: var(--radius-xs);
+  transition: background var(--transition-fast);
+}
+.row-prop-value:hover {
+  background: var(--bg-hover);
+}
+.row-prop-value .cell-num-input,
+.row-prop-value .cell-text-input {
+  width: 100%;
 }
 .cell-date-input {
   border: none;
@@ -976,51 +1132,75 @@ tr:hover .open-row-btn {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(15, 15, 15, 0.35);
+  background: rgba(15, 15, 15, 0.42);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
   display: flex;
   justify-content: center;
   align-items: flex-start;
-  padding-top: 12vh;
+  padding-top: 13vh;
   z-index: 100;
 }
 .search-modal {
   width: 580px;
   max-width: calc(100vw - 32px);
-  background: #fff;
-  border-radius: 12px;
-  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.2);
+  background: var(--bg-elevated);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
   overflow: hidden;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
 }
 .search-input-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 12px 14px;
+  padding: 12px 14px 12px 16px;
   border-bottom: 1px solid var(--border);
 }
 .search-icon {
   color: var(--text-muted);
+  flex-shrink: 0;
 }
 .search-input {
   flex: 1;
+  min-width: 0;
   border: none;
   outline: none;
-  font-size: 14.5px;
+  background: transparent;
+  padding: 2px 0;
+  font-size: var(--text-body);
+  line-height: 1.45;
   color: var(--text);
+}
+.search-input::placeholder {
+  color: var(--text-muted);
+  opacity: 0.75;
 }
 .search-latency {
   font-size: 11px;
-  color: #15803d;
-  background: #f0fdf4;
+  color: var(--success-text);
+  background: var(--success-soft);
   padding: 2px 6px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
 }
 .search-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-height-sm);
+  height: var(--control-height-sm);
+  padding: 0;
   border: none;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+.search-close:hover {
+  background: var(--bg-hover);
+  color: var(--text);
 }
 .search-results {
   max-height: 360px;
@@ -1028,9 +1208,10 @@ tr:hover .open-row-btn {
   padding: 6px;
 }
 .search-hint {
-  padding: 28px 16px;
+  padding: 36px 20px;
   text-align: center;
   font-size: 13px;
+  line-height: 1.5;
   color: var(--text-muted);
 }
 .search-hit {
@@ -1040,32 +1221,38 @@ tr:hover .open-row-btn {
   border: none;
   background: transparent;
   padding: 9px 12px;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
+  transition: background var(--transition-fast);
 }
 .search-hit.selected {
-  background: #eff6ff;
+  background: var(--accent-soft);
 }
 .search-hit-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 12.5px;
+  gap: 8px;
+  font-size: 13px;
   margin-bottom: 3px;
 }
 .search-hit-page {
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .search-hit-type {
   font-size: 11px;
   color: var(--text-muted);
-  background: var(--bg-sidebar);
+  background: var(--bg-subtle);
   padding: 1px 6px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
+  flex-shrink: 0;
 }
 .search-hit-snippet {
-  font-size: 13px;
+  font-size: var(--text-sm);
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -1073,12 +1260,33 @@ tr:hover .open-row-btn {
 }
 .search-footer {
   display: flex;
+  align-items: center;
   gap: 16px;
-  padding: 8px 14px;
+  padding: 9px 16px;
   border-top: 1px solid var(--border);
   background: var(--bg-sidebar);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--text-muted);
+}
+.search-footer-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.kbd-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
 }
 
 /* ==================== Misc ==================== */
@@ -1183,14 +1391,14 @@ tr:hover .open-row-btn {
 /* ==================== Import / Export Popover & Toast ==================== */
 .io-popover {
   position: absolute;
-  left: 12px;
+  left: 8px;
+  right: 8px;
   bottom: 52px;
-  width: 288px;
-  background: #fff;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.14);
-  z-index: 45;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  z-index: 50;
   overflow: hidden;
 }
 .io-menu-list {
@@ -2097,10 +2305,12 @@ tr:hover .open-row-btn {
 }
 
 [data-theme='dark'] .schema-field input,
-[data-theme='dark'] .schema-field select,
-[data-theme='dark'] .search-input,
-[data-theme='dark'] .relation-popover-head input {
+[data-theme='dark'] .schema-field select {
   background: #1f1f1f;
+  color: var(--text);
+}
+[data-theme='dark'] .relation-popover-head input {
+  background: transparent;
   color: var(--text);
 }
 
@@ -2121,8 +2331,198 @@ tr:hover .open-row-btn {
   color: var(--accent-text);
 }
 
+/* ==================== Kerno Custom Select (替代原生 macOS 液态玻璃 <select>) ==================== */
+.kerno-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: var(--text-sm);
+  color: var(--text);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+.kerno-select-trigger:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* 数据库表格内单选单元格（无原生上下箭头，干净胶囊） */
+.kerno-select-trigger.variant-pill {
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 26px;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border: none;
+  border-radius: var(--radius-xs);
+}
+.kerno-select-trigger.variant-pill:hover,
+.kerno-select-trigger.variant-pill.is-open {
+  background: var(--bg-hover);
+}
+
+/* 弹窗表单字段下拉 */
+.kerno-select-trigger.variant-field {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  font-size: 13px;
+}
+[data-theme='dark'] .kerno-select-trigger.variant-field {
+  background: #1f1f1f;
+}
+.kerno-select-trigger.variant-field:hover {
+  border-color: var(--border-strong);
+}
+.kerno-select-trigger.variant-field.is-open {
+  border-color: var(--accent);
+}
+
+/* 筛选栏与工具栏紧凑下拉 */
+.kerno-select-trigger.variant-inline {
+  height: var(--control-height-sm);
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  font-size: var(--text-sm);
+}
+.kerno-select-trigger.variant-inline.db-select-filter {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+.kerno-select-trigger.variant-inline.db-select-filter:hover,
+.kerno-select-trigger.variant-inline.db-select-filter.is-open {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.kerno-select-trigger.variant-inline:hover:not(.db-select-filter) {
+  border-color: var(--border-strong);
+  background: var(--bg-subtle);
+}
+.kerno-select-trigger.variant-inline.is-open:not(.db-select-filter) {
+  border-color: var(--accent);
+}
+
+.kerno-select-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kerno-select-value.is-placeholder,
+.kerno-select-placeholder {
+  color: var(--text-muted);
+  opacity: 0.65;
+}
+.kerno-select-chevron {
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: transform var(--transition-fast);
+}
+.kerno-select-trigger.is-open .kerno-select-chevron {
+  transform: rotate(180deg);
+}
+
+.kerno-select-pill {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: var(--radius-xs);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: #1f2937;
+  background: var(--bg-subtle);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-theme='dark'] .kerno-select-pill:not([style*='background-color']) {
+  color: var(--text);
+}
+
+/* Portal 下拉浮层（完全遵循 Kerno Design Tokens） */
+.kerno-select-menu {
+  position: fixed;
+  z-index: 300;
+  max-width: 280px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+}
+.kerno-select-list {
+  max-height: 230px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.kerno-select-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--transition-fast);
+}
+.kerno-select-option.is-highlighted,
+.kerno-select-option:hover {
+  background: var(--bg-hover);
+}
+.kerno-select-option.is-selected {
+  background: var(--accent-soft);
+}
+.kerno-select-option-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kerno-select-check {
+  color: var(--accent-text);
+  flex-shrink: 0;
+}
+.kerno-select-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 4px 2px;
+}
+.kerno-select-clear {
+  justify-content: flex-start;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: 12px;
+  min-height: 28px;
+}
+.kerno-select-clear:hover {
+  color: var(--danger-text);
+  background: var(--danger-soft);
+}
+
 /* 暗黑模式下浅色胶囊背景强制深色文字 + 柔化亮度，杜绝白字配浅底 */
 [data-theme='dark'] .cell-select[style*='background-color: rgb'],
+[data-theme='dark'] .kerno-select-pill[style*='background-color'],
 [data-theme='dark'] .tag-pill.active,
 [data-theme='dark'] .board-col-pill,
 [data-theme='dark'] .card-prop-chip[style*='background-color'] {
@@ -2181,7 +2581,7 @@ tr:hover .open-row-btn {
 }
 .page-container.full-width {
   max-width: none;
-  padding: 0 24px;
+  padding: 0;
 }
 .toc-rail {
   width: 220px;

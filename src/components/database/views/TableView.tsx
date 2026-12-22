@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { ArrowDown, ArrowUp, ExternalLink, Plus, Settings2, Trash2 } from 'lucide-react';
 import type {
   HydratedRow,
@@ -40,6 +41,7 @@ export function TableView({
 }: TableViewProps) {
   const selectItem = useWorkspaceStore((s) => s.selectItem);
   const { t } = useI18n();
+  const [hoveredRowId, setHoveredRowId] = useState<string | null>(null);
 
   return (
     <div className="db-table-wrap">
@@ -83,9 +85,14 @@ export function TableView({
             </th>
           </tr>
         </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.block.id}>
+        <tbody onMouseLeave={() => setHoveredRowId(null)}>
+          {rows.map((row) => {
+            const isHovered = hoveredRowId === row.block.id;
+            return (
+            <tr
+              key={row.block.id}
+              onMouseEnter={() => setHoveredRowId(row.block.id)}
+            >
               <td className="title-cell">
                 <div className="title-cell-inner">
                   <input
@@ -101,14 +108,16 @@ export function TableView({
                       }
                     }}
                   />
-                  <button
-                    type="button"
-                    className="open-row-btn"
-                    title={t.openRowTooltip}
-                    onClick={() => void selectItem(row.block.id, 'page')}
-                  >
-                    <ExternalLink size={12} /> {t.openRow}
-                  </button>
+                  {isHovered && (
+                    <button
+                      type="button"
+                      className="open-row-btn"
+                      title={t.openRowTooltip}
+                      onClick={() => void selectItem(row.block.id, 'page')}
+                    >
+                      <ExternalLink size={12} /> {t.openRow}
+                    </button>
+                  )}
                 </div>
               </td>
 
@@ -134,7 +143,8 @@ export function TableView({
                 </button>
               </td>
             </tr>
-          ))}
+            );
+          })}
           {rows.length === 0 && (
             <tr>
               <td colSpan={propertyDefs.length + 2} className="empty-table-row">

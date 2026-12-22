@@ -10,6 +10,7 @@ import type {
 import { apiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { useWorkspaceStore } from '../../store/workspaceStore';
+import { KernoSelect } from '../ui/KernoSelect';
 
 interface PropertyCellProps {
   prop: PropertyDef;
@@ -42,24 +43,16 @@ export function PropertyCell({
   if (prop.prop_type === 'select') {
     const opts = prop.config.options ?? [];
     const cur = cell?.text ?? '';
-    const curOpt = opts.find((o) => o.id === cur);
     return (
-      <select
-        className="cell-select"
-        style={{ backgroundColor: curOpt?.color || 'transparent' }}
+      <KernoSelect
+        variant="pill"
         value={cur}
-        onChange={(e) => {
-          const v = e.target.value;
-          onCommit(v ? { kind: 'text', val: v } : { kind: 'empty' });
-        }}
-      >
-        <option value="">—</option>
-        {opts.map((o) => (
-          <option key={o.id} value={o.id}>
-            {o.label}
-          </option>
-        ))}
-      </select>
+        options={opts.map((o) => ({ value: o.id, label: o.label, color: o.color }))}
+        placeholder="—"
+        allowClear
+        clearLabel={t.selectClear}
+        onChange={(v) => onCommit(v ? { kind: 'text', val: v } : { kind: 'empty' })}
+      />
     );
   }
 

@@ -24,7 +24,10 @@ export class PageSyncController {
     initialBaseline: Map<string, BlockSnap>,
     private readonly getBlocks: () => EditorBlockLike[],
     private readonly onStatus: (status: SaveStatus, opCount?: number) => void,
-    private readonly onContainerMutated?: () => void,
+    private readonly onContainerMutated?: (
+      deletedContainerIds: string[],
+      restoredContainerIds: string[],
+    ) => void,
   ) {
     this.baseline = initialBaseline;
   }
@@ -83,12 +86,24 @@ export class PageSyncController {
       return;
     }
 
-    const touchedContainer = ops.some(
-      (o) =>
-        (o.op === 'upsert_block' && (o.type === 'page' || o.type === 'database')) ||
-        o.op === 'soft_delete_block' ||
-        o.op === 'restore_block',
-    );
+    const deletedContainerIds = ops
+      .filter((o): o is Extract<MutationOp, { op: 'soft_delete_block' }> => o.op === 'soft_delete_block')
+      .map((o) => o.id)
+      .filter((id) => {
+        const prev = this.baseline.get(id);
+        return prev?.type === 'page' || prev?.type === 'database';
+      });
+
+    const restoredContainerIds = ops
+      .filter((o): o is Extract<MutationOp, { op: 'restore_block' }> => o.op === 'restore_block')
+      .map((o) => o.id);
+
+    const touchedContainer =
+      deletedContainerIds.length > 0 ||
+      restoredContainerIds.length > 0 ||
+      ops.some(
+        (o) => o.op === 'upsert_block' && (o.type === 'page' || o.type === 'database'),
+      );
 
     this.onStatus('saving', ops.length);
 
@@ -99,7 +114,7 @@ export class PageSyncController {
         this.baseline = nextBaseline;
         this.onStatus('saved', ops.length);
         if (touchedContainer) {
-          this.onContainerMutated?.();
+          this.onContainerMutated?.(deletedContainerIds, restoredContainerIds);
         }
       } catch (err) {
         console.error('[PageSyncController] Failed to save ops:', err);

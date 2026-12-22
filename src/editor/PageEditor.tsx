@@ -30,6 +30,7 @@ import { appBlockSchema } from './customBlocks';
 import { buildEditorDocumentFromRows } from './converters';
 import { PageSyncController } from './syncController';
 import type { BlockSnap, EditorBlockLike } from './treeDiff';
+import { RowPropertiesPanel } from '../components/database/RowPropertiesPanel';
 
 const QUICK_ICONS = ['📄', '⚡', '📝', '🧠', '🧱', '🚀', '📌', '📚', '💡', '🎯'];
 
@@ -109,9 +110,13 @@ function InnerBlockNoteEditor({
 }: InnerEditorProps) {
   const setSaveStatus = useWorkspaceStore((s) => s.setSaveStatus);
   const refreshNav = useWorkspaceStore((s) => s.refreshNav);
+  const notifyContainersDeleted = useWorkspaceStore((s) => s.notifyContainersDeleted);
+  const notifyContainersRestored = useWorkspaceStore((s) => s.notifyContainersRestored);
   const bumpDbVersion = useWorkspaceStore((s) => s.bumpDbVersion);
   const updatePageMeta = useWorkspaceStore((s) => s.updatePageMeta);
   const registerFlushHandler = useWorkspaceStore((s) => s.registerFlushHandler);
+  const registerEditorActions = useWorkspaceStore((s) => s.registerEditorActions);
+  const setActiveBreadcrumb = useWorkspaceStore((s) => s.setActiveBreadcrumb);
   const selectItem = useWorkspaceStore((s) => s.selectItem);
   const theme = useWorkspaceStore((s) => s.theme);
   const fullWidth = useWorkspaceStore((s) => s.fullWidth);
@@ -209,8 +214,98 @@ function InnerBlockNoteEditor({
     refreshHeadings();
   }, [refreshHeadings]);
 
+  // 数据库行页面不在侧边栏 navItems 中，同步顶栏面包屑为「所属数据库 / 当前行标题」
+  useEffect(() => {
+    if (!parentDb) {
+      setActiveBreadcrumb(null);
+      return;
+    }
+    setActiveBreadcrumb({
+      icon,
+      title: title || t.untitledPage,
+      parent: parentDb,
+    });
+    return () => setActiveBreadcrumb(null);
+  }, [parentDb, icon, title, t.untitledPage, setActiveBreadcrumb]);
+
+  // 将 BlockNote/TipTap 的撤销与重做能力暴露给顶栏按钮，并随每笔 ProseMirror 事务实时刷新可用态
+  useEffect(() => {
+    const tiptap = editor._tiptapEditor as unknown as {
+      can: () => { undo: () => boolean; redo: () => boolean };
+      chain: () => {
+        focus: () => {
+          undo: () => { run: () => boolean };
+          redo: () => { run: () => boolean };
+        };
+      };
+      on: (event: string, fn: () => void) => void;
+      off: (event: string, fn: () => void) => void;
+    };
+
+    const doUndo = () => {
+      tiptap.chain().focus().undo().run();
+      controllerRef.current?.markDirty();
+    };
+    const doRedo = () => {
+      tiptap.chain().focus().redo().run();
+      controllerRef.current?.markDirty();
+    };
+
+    const syncActions = () => {
+      registerEditorActions({
+        undo: doUndo,
+        redo: doRedo,
+        canUndo: Boolean(tiptap.can().undo()),
+        canRedo: Boolean(tiptap.can().redo()),
+      });
+    };
+
+    syncActions();
+    tiptap.on('transaction', syncActions);
+    return () => {
+      tiptap.off('transaction', syncActions);
+      registerEditorActions(null);
+    };
+  }, [editor, registerEditorActions]);
+
   const controllerRef = useRef<PageSyncController | null>(null);
   const titleTimerRef = useRef<number | null>(null);
+  const pendingMetaRef = useRef<{ title: string; icon: string } | null>(null);
+
+  const flushTitleNow = useCallback(async () => {
+    if (titleTimerRef.current !== null) {
+      window.clearTimeout(titleTimerRef.current);
+      titleTimerRef.current = null;
+    }
+    const pending = pendingMetaRef.current;
+    if (!pending) return;
+    pendingMetaRef.current = null;
+    if (useWorkspaceStore.getState().deletedIds.has(page.id)) return;
+
+    setSaveStatus('saving');
+    try {
+      await apiClient.applyOps(
+        [
+          {
+            op: 'upsert_block',
+            id: page.id,
+            parent_id: page.parent_id,
+            page_id: page.page_id,
+            type: 'page',
+            rank: page.rank,
+            content: { ...page.content, title: pending.title || t.untitledPage, icon: pending.icon },
+            plain_text: pending.title || t.untitledPage,
+            mentions: [],
+          },
+        ],
+        false,
+      );
+      setSaveStatus('saved', 1);
+    } catch {
+      pendingMetaRef.current = pending;
+      setSaveStatus('error');
+    }
+  }, [page.id, page.parent_id, page.page_id, page.rank, page.content, setSaveStatus, t.untitledPage]);
 
   useEffect(() => {
     const controller = new PageSyncController(
@@ -218,57 +313,65 @@ function InnerBlockNoteEditor({
       initialBaseline,
       () => editor.document as unknown as EditorBlockLike[],
       (status, opCount) => setSaveStatus(status, opCount),
-      () => void refreshNav(),
+      (deletedContainerIds, restoredContainerIds) => {
+        if (deletedContainerIds.length > 0) {
+          notifyContainersDeleted(deletedContainerIds);
+        }
+        if (restoredContainerIds.length > 0) {
+          notifyContainersRestored(restoredContainerIds);
+        }
+        void refreshNav();
+      },
     );
     controllerRef.current = controller;
 
     registerFlushHandler(async () => {
-      if (titleTimerRef.current !== null) {
-        window.clearTimeout(titleTimerRef.current);
-        titleTimerRef.current = null;
+      if (useWorkspaceStore.getState().deletedIds.has(page.id)) {
+        if (titleTimerRef.current !== null) {
+          window.clearTimeout(titleTimerRef.current);
+          titleTimerRef.current = null;
+        }
+        pendingMetaRef.current = null;
+        return;
       }
+      await flushTitleNow();
       await controller.flush();
     });
 
     const onBeforeUnload = () => {
+      void flushTitleNow();
       void controller.flush();
     };
     window.addEventListener('beforeunload', onBeforeUnload);
 
     return () => {
       window.removeEventListener('beforeunload', onBeforeUnload);
+      if (titleTimerRef.current !== null) {
+        window.clearTimeout(titleTimerRef.current);
+        titleTimerRef.current = null;
+      }
       registerFlushHandler(null);
       controller.dispose();
     };
-  }, [editor, page.id, initialBaseline, setSaveStatus, refreshNav, registerFlushHandler]);
+  }, [
+    editor,
+    page.id,
+    initialBaseline,
+    setSaveStatus,
+    refreshNav,
+    notifyContainersDeleted,
+    notifyContainersRestored,
+    registerFlushHandler,
+    flushTitleNow,
+  ]);
 
   const persistTitle = (nextTitle: string, nextIcon: string) => {
     updatePageMeta(page.id, nextTitle, nextIcon);
+    pendingMetaRef.current = { title: nextTitle, icon: nextIcon };
     setSaveStatus('dirty');
     if (titleTimerRef.current !== null) window.clearTimeout(titleTimerRef.current);
-    titleTimerRef.current = window.setTimeout(async () => {
-      setSaveStatus('saving');
-      try {
-        await apiClient.applyOps(
-          [
-            {
-              op: 'upsert_block',
-              id: page.id,
-              parent_id: page.parent_id,
-              page_id: page.page_id,
-              type: 'page',
-              rank: page.rank,
-              content: { ...page.content, title: nextTitle || t.untitledPage, icon: nextIcon },
-              plain_text: nextTitle || t.untitledPage,
-              mentions: [],
-            },
-          ],
-          false,
-        );
-        setSaveStatus('saved', 1);
-      } catch {
-        setSaveStatus('error');
-      }
+    titleTimerRef.current = window.setTimeout(() => {
+      void flushTitleNow();
     }, 200);
   };
 
@@ -569,6 +672,9 @@ function InnerBlockNoteEditor({
           </div>
         </div>
 
+        {/* 若当前页为数据库行记录，展示与 Notion 一致的可编辑属性面板 */}
+        {parentDb && <RowPropertiesPanel dbId={parentDb.id} rowId={page.id} />}
+
         {/* 单实例 BlockNote 富文本编辑器（接管 / 与 @ 联想菜单） */}
         <div className="editor-surface">
           <BlockNoteView
@@ -655,6 +761,7 @@ function InnerBlockNoteEditor({
 
 export function PageEditor({ pageId }: { pageId: string }) {
   const pageReloadKey = useWorkspaceStore((s) => s.pageReloadKey);
+  const recoverFromMissingPage = useWorkspaceStore((s) => s.recoverFromMissingPage);
   const { locale, t } = useI18n();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -679,14 +786,19 @@ export function PageEditor({ pageId }: { pageId: string }) {
       })
       .catch((err) => {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : String(err));
+          const msg = err instanceof Error ? err.message : String(err);
+          if (/page not found/i.test(msg)) {
+            void recoverFromMissingPage(pageId);
+            return;
+          }
+          setError(msg);
           setLoading(false);
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [pageId, pageReloadKey]);
+  }, [pageId, pageReloadKey, recoverFromMissingPage]);
 
   const prepared = useMemo(() => {
     if (!bundle) return null;

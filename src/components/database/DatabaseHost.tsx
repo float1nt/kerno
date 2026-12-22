@@ -7,6 +7,7 @@ import {
   Filter,
   Link2,
   Plus,
+  Redo2,
   Trash2,
   Undo2,
   X,
@@ -29,6 +30,7 @@ import { apiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { ICON_SIZE } from '../../styles/tokens';
 import { useWorkspaceStore } from '../../store/workspaceStore';
+import { KernoSelect } from '../ui/KernoSelect';
 import { ViewTabsBar } from './ViewTabsBar';
 import { FilterBuilder } from './FilterBuilder';
 import { PropertySchemaModal } from './PropertySchemaModal';
@@ -63,6 +65,8 @@ export function DatabaseHost({
   const deleteItem = useWorkspaceStore((s) => s.deleteItem);
   const showToast = useWorkspaceStore((s) => s.showToast);
   const updatePageMeta = useWorkspaceStore((s) => s.updatePageMeta);
+  const registerFlushHandler = useWorkspaceStore((s) => s.registerFlushHandler);
+  const registerEditorActions = useWorkspaceStore((s) => s.registerEditorActions);
   const bumpDbVersion = useWorkspaceStore((s) => s.bumpDbVersion);
   const dbVersion = useWorkspaceStore((s) => s.dbVersionMap[dbId] ?? 0);
   const { t } = useI18n();
@@ -81,7 +85,11 @@ export function DatabaseHost({
 
   // 当前视图投影状态（持久化到 database_views.config）
   const [filterOpen, setFilterOpen] = useState(false);
-  const [undoStack, setUndoStack] = useState<string[]>([]);
+  const [undoStack, setUndoStack] = useState<Array<{ txId: string; ops: MutationOp[] }>>([]);
+  const [redoStack, setRedoStack] = useState<MutationOp[][]>([]);
+  const undoStackRef = useRef<Array<{ txId: string; ops: MutationOp[] }>>([]);
+  const redoStackRef = useRef<MutationOp[][]>([]);
+  const historyBusyRef = useRef(false);
   const [schemaModal, setSchemaModal] = useState<{ open: boolean; editing: PropertyDef | null }>({
     open: false,
     editing: null,
@@ -92,54 +100,62 @@ export function DatabaseHost({
   const [calYear, setCalYear] = useState(nowUtc.getUTCFullYear());
   const [calMonth, setCalMonth] = useState(nowUtc.getUTCMonth());
 
-  // 视图配置防抖落盘：按闭包捕获的 viewSnapshot 写入，防切换 Tab 串写
+  // 视图配置防抖落盘：按闭包捕获的 viewSnapshot 写入，防切换 Tab 串写；
+  // 同时记录 pending / inFlight 快照，防止 1ms 返回的 fetchData 用旧数据库视图覆盖刚点的排序/筛选状态（“点两次才生效”Bug）
   const pendingViewSaveRef = useRef<{ timer: number; snapshot: DatabaseView } | null>(null);
+  const inFlightViewSaveRef = useRef<DatabaseView | null>(null);
+
+  const mergeServerViews = useCallback((serverViews: DatabaseView[]) => {
+    const localOverride = pendingViewSaveRef.current?.snapshot ?? inFlightViewSaveRef.current;
+    if (!localOverride) return serverViews;
+    return serverViews.map((v) => (v.id === localOverride.id ? localOverride : v));
+  }, []);
+
+  const persistViewSnapshot = useCallback(async (v: DatabaseView) => {
+    inFlightViewSaveRef.current = v;
+    try {
+      await apiClient.applyOps(
+        [
+          {
+            op: 'upsert_view',
+            id: v.id,
+            db_id: v.db_id,
+            name: v.name,
+            view_type: v.view_type,
+            config: v.config,
+            rank: v.rank,
+          },
+        ],
+        false,
+      );
+    } finally {
+      if (inFlightViewSaveRef.current === v) {
+        inFlightViewSaveRef.current = null;
+      }
+    }
+  }, []);
 
   const flushPendingViewSave = useCallback(async () => {
     const pending = pendingViewSaveRef.current;
     if (!pending) return;
     window.clearTimeout(pending.timer);
     pendingViewSaveRef.current = null;
-    const v = pending.snapshot;
-    await apiClient.applyOps(
-      [
-        {
-          op: 'upsert_view',
-          id: v.id,
-          db_id: v.db_id,
-          name: v.name,
-          view_type: v.view_type,
-          config: v.config,
-          rank: v.rank,
-        },
-      ],
-      false,
-    );
-  }, []);
+    await persistViewSnapshot(pending.snapshot);
+  }, [persistViewSnapshot]);
 
-  const scheduleSaveView = useCallback((snapshot: DatabaseView) => {
-    if (pendingViewSaveRef.current) {
-      window.clearTimeout(pendingViewSaveRef.current.timer);
-    }
-    const timer = window.setTimeout(() => {
-      pendingViewSaveRef.current = null;
-      void apiClient.applyOps(
-        [
-          {
-            op: 'upsert_view',
-            id: snapshot.id,
-            db_id: snapshot.db_id,
-            name: snapshot.name,
-            view_type: snapshot.view_type,
-            config: snapshot.config,
-            rank: snapshot.rank,
-          },
-        ],
-        false,
-      );
-    }, 250);
-    pendingViewSaveRef.current = { timer, snapshot };
-  }, []);
+  const scheduleSaveView = useCallback(
+    (snapshot: DatabaseView) => {
+      if (pendingViewSaveRef.current) {
+        window.clearTimeout(pendingViewSaveRef.current.timer);
+      }
+      const timer = window.setTimeout(() => {
+        pendingViewSaveRef.current = null;
+        void persistViewSnapshot(snapshot);
+      }, 250);
+      pendingViewSaveRef.current = { timer, snapshot };
+    },
+    [persistViewSnapshot],
+  );
 
   useEffect(() => {
     return () => {
@@ -189,7 +205,7 @@ export function DatabaseHost({
           });
           setBoardData(res);
           setTableData(null);
-          setViews(res.views);
+          setViews(mergeServerViews(res.views));
           setPropertyDefs(res.property_defs);
           setDbTitle(String((res.db.content as { title?: string }).title || res.db.plain_text || ''));
           setDbIcon(String((res.db.content as { icon?: string }).icon || '🗂️'));
@@ -225,7 +241,7 @@ export function DatabaseHost({
 
         setTableData(res);
         setBoardData(null);
-        setViews(res.views);
+        setViews(mergeServerViews(res.views));
         setPropertyDefs(res.property_defs);
         setDbTitle(String((res.db.content as { title?: string }).title || res.db.plain_text || ''));
         setDbIcon(String((res.db.content as { icon?: string }).icon || '🗂️'));
@@ -256,6 +272,7 @@ export function DatabaseHost({
       resolvedDatePropId,
       calYear,
       calMonth,
+      mergeServerViews,
     ],
   );
 
@@ -266,18 +283,81 @@ export function DatabaseHost({
   const mutateDb = async (ops: MutationOp[], pushUndo = true) => {
     const res = await apiClient.applyOps(ops, pushUndo);
     if (pushUndo) {
-      setUndoStack((prev) => [...prev.slice(-19), res.tx_id]);
+      const nextUndo = [...undoStackRef.current.slice(-29), { txId: res.tx_id, ops }];
+      undoStackRef.current = nextUndo;
+      redoStackRef.current = [];
+      setUndoStack(nextUndo);
+      setRedoStack([]);
     }
     bumpDbVersion(dbId);
   };
 
-  const handleUndo = async () => {
-    const lastTx = undoStack[undoStack.length - 1];
-    if (!lastTx) return;
-    await apiClient.undoTx(lastTx);
-    setUndoStack((prev) => prev.slice(0, -1));
-    bumpDbVersion(dbId);
-  };
+  const handleUndo = useCallback(async () => {
+    if (historyBusyRef.current) return;
+    const last = undoStackRef.current[undoStackRef.current.length - 1];
+    if (!last) return;
+    historyBusyRef.current = true;
+    try {
+      await apiClient.undoTx(last.txId);
+      const nextUndo = undoStackRef.current.slice(0, -1);
+      const nextRedo = [...redoStackRef.current.slice(-29), last.ops];
+      undoStackRef.current = nextUndo;
+      redoStackRef.current = nextRedo;
+      setUndoStack(nextUndo);
+      setRedoStack(nextRedo);
+      bumpDbVersion(dbId);
+    } finally {
+      historyBusyRef.current = false;
+    }
+  }, [bumpDbVersion, dbId]);
+
+  const handleRedo = useCallback(async () => {
+    if (historyBusyRef.current) return;
+    const ops = redoStackRef.current[redoStackRef.current.length - 1];
+    if (!ops) return;
+    historyBusyRef.current = true;
+    try {
+      const res = await apiClient.applyOps(ops, true);
+      const nextRedo = redoStackRef.current.slice(0, -1);
+      const nextUndo = [...undoStackRef.current.slice(-29), { txId: res.tx_id, ops }];
+      redoStackRef.current = nextRedo;
+      undoStackRef.current = nextUndo;
+      setRedoStack(nextRedo);
+      setUndoStack(nextUndo);
+      bumpDbVersion(dbId);
+    } finally {
+      historyBusyRef.current = false;
+    }
+  }, [bumpDbVersion, dbId]);
+
+  // 全页数据库挂载时，向顶栏注册统一的撤销 / 重做 / 立即保存能力（与 Page 页面保持一致）
+  const isEmbedded = mode === 'inline' || mode === 'linked';
+
+  useEffect(() => {
+    if (isEmbedded) return;
+    registerEditorActions({
+      undo: () => void handleUndo(),
+      redo: () => void handleRedo(),
+      canUndo: undoStack.length > 0,
+      canRedo: redoStack.length > 0,
+    });
+  }, [isEmbedded, undoStack.length, redoStack.length, handleUndo, handleRedo, registerEditorActions]);
+
+  useEffect(() => {
+    if (isEmbedded) return;
+    registerFlushHandler(async () => {
+      const activeEl = document.activeElement;
+      if (activeEl instanceof HTMLInputElement || activeEl instanceof HTMLTextAreaElement) {
+        activeEl.blur();
+        await new Promise((r) => window.setTimeout(r, 30));
+      }
+      await flushPendingViewSave();
+    });
+    return () => {
+      registerFlushHandler(null);
+      registerEditorActions(null);
+    };
+  }, [isEmbedded, flushPendingViewSave, registerFlushHandler, registerEditorActions]);
 
   const updateActiveViewConfig = (patch: Partial<DatabaseView['config']>) => {
     if (!activeView) return;
@@ -479,8 +559,6 @@ export function DatabaseHost({
   const dbBlock = tableData?.db ?? boardData?.db;
   const filterRuleCount = countFilterRules(activeFilter);
 
-  const isEmbedded = mode === 'inline' || mode === 'linked';
-
   const body = (
     <div className={isEmbedded ? 'db-embedded-shell' : 'db-container'}>
       {/* 头部标题区 */}
@@ -617,33 +695,25 @@ export function DatabaseHost({
             <div className="db-toolbar-right">
               {/* Board 分组列选择 / Calendar 日期列选择 */}
               {activeView?.view_type === 'board' && selectProps.length > 1 && (
-                <select
+                <KernoSelect
+                  variant="inline"
                   className="db-select-filter"
                   title={t.dbGroupByTitle}
                   value={resolvedGroupPropId}
-                  onChange={(e) => updateActiveViewConfig({ group_by: e.target.value })}
-                >
-                  {selectProps.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {t.dbGroupByOpt(p.name)}
-                    </option>
-                  ))}
-                </select>
+                  options={selectProps.map((p) => ({ value: p.id, label: t.dbGroupByOpt(p.name) }))}
+                  onChange={(v) => updateActiveViewConfig({ group_by: v })}
+                />
               )}
 
               {activeView?.view_type === 'calendar' && dateProps.length > 1 && (
-                <select
+                <KernoSelect
+                  variant="inline"
                   className="db-select-filter"
                   title={t.dbDateFieldTitle}
                   value={resolvedDatePropId}
-                  onChange={(e) => updateActiveViewConfig({ date_prop_id: e.target.value })}
-                >
-                  {dateProps.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {t.dbDateFieldOpt(p.name)}
-                    </option>
-                  ))}
-                </select>
+                  options={dateProps.map((p) => ({ value: p.id, label: t.dbDateFieldOpt(p.name) }))}
+                  onChange={(v) => updateActiveViewConfig({ date_prop_id: v })}
+                />
               )}
 
               <button
@@ -669,17 +739,30 @@ export function DatabaseHost({
                 </button>
               )}
 
-              <button
-                type="button"
-                className={`ghost-btn icon-btn ${undoStack.length === 0 ? 'square' : ''}`}
-                disabled={undoStack.length === 0}
-                onClick={() => void handleUndo()}
-                title={`${t.dbUndo(undoStack.length)} · ${t.dbUndoTooltip}`}
-                aria-label={t.dbUndo(undoStack.length)}
-              >
-                <Undo2 size={ICON_SIZE.sm} />
-                {undoStack.length > 0 && <span className="btn-count-badge">{undoStack.length}</span>}
-              </button>
+              {isEmbedded && undoStack.length > 0 && (
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  onClick={() => void handleUndo()}
+                  title={t.dbUndoTooltip}
+                >
+                  <Undo2 size={ICON_SIZE.sm} />
+                  <span>{t.dbUndoShort}</span>
+                  <span className="btn-count-badge">{undoStack.length}</span>
+                </button>
+              )}
+
+              {isEmbedded && redoStack.length > 0 && (
+                <button
+                  type="button"
+                  className="ghost-btn icon-btn square"
+                  onClick={() => void handleRedo()}
+                  title={t.editorRedo}
+                  aria-label={t.editorRedo}
+                >
+                  <Redo2 size={ICON_SIZE.sm} />
+                </button>
+              )}
 
               <button
                 type="button"

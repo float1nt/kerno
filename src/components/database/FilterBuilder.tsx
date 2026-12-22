@@ -8,6 +8,7 @@ import type {
   PropType,
 } from '../../../shared/types';
 import { useI18n, type I18nMessages } from '../../i18n';
+import { KernoSelect } from '../ui/KernoSelect';
 import { msToUtcDateStr, utcDateStrToMs } from './PropertyCell';
 
 interface FilterBuilderProps {
@@ -160,34 +161,36 @@ export function FilterBuilder({ propertyDefs, filter, onChange }: FilterBuilderP
             {idx === 0 ? (
               <span className="filter-prefix">{t.filterWhen}</span>
             ) : (
-              <select
+              <KernoSelect
+                variant="inline"
                 className="filter-logic-select"
                 value={logicalOp}
-                onChange={(e) => emit(e.target.value as LogicalOp, rules)}
-              >
-                <option value="and">{t.filterAnd}</option>
-                <option value="or">{t.filterOr}</option>
-              </select>
+                options={[
+                  { value: 'and', label: t.filterAnd },
+                  { value: 'or', label: t.filterOr },
+                ]}
+                onChange={(v) => emit(v as LogicalOp, rules)}
+              />
             )}
 
-            <select
+            <KernoSelect
+              variant="inline"
               className="filter-select"
               value={rule.prop_id}
-              onChange={(e) => updateRule(idx, defaultRuleFor(e.target.value, propertyDefs))}
-            >
-              <option value="$title">{t.filterTitleField}</option>
-              {propertyDefs.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: '$title', label: t.filterTitleField },
+                ...propertyDefs.map((p) => ({ value: p.id, label: p.name })),
+              ]}
+              onChange={(v) => updateRule(idx, defaultRuleFor(v, propertyDefs))}
+            />
 
-            <select
+            <KernoSelect
+              variant="inline"
               className="filter-select"
               value={rule.op}
-              onChange={(e) => {
-                const nextOp = e.target.value as FilterOp;
+              options={ops.map((o) => ({ value: o.op, label: o.label }))}
+              onChange={(v) => {
+                const nextOp = v as FilterOp;
                 const meta = ops.find((o) => o.op === nextOp);
                 updateRule(idx, {
                   ...rule,
@@ -195,13 +198,7 @@ export function FilterBuilder({ propertyDefs, filter, onChange }: FilterBuilderP
                   value: meta?.needsValue ? rule.value : null,
                 });
               }}
-            >
-              {ops.map((o) => (
-                <option key={o.op} value={o.op}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
+            />
 
             {curOpMeta.needsValue && (
               <RuleValueInput
@@ -253,18 +250,16 @@ function RuleValueInput({
   if (ptype === 'select') {
     const opts = def?.config.options ?? [];
     return (
-      <select
+      <KernoSelect
+        variant="inline"
         className="filter-select"
         value={typeof rule.value === 'string' ? rule.value : ''}
-        onChange={(e) => onChange(e.target.value)}
-      >
-        <option value="">{t.filterSelectPlaceholder}</option>
-        {opts.map((o) => (
-          <option key={o.id} value={o.id}>
-            {o.label}
-          </option>
-        ))}
-      </select>
+        placeholder={t.filterSelectPlaceholder}
+        allowClear
+        clearLabel={t.selectClear}
+        options={opts.map((o) => ({ value: o.id, label: o.label, color: o.color }))}
+        onChange={(v) => onChange(v)}
+      />
     );
   }
 
@@ -298,14 +293,16 @@ function RuleValueInput({
 
   if (ptype === 'checkbox') {
     return (
-      <select
+      <KernoSelect
+        variant="inline"
         className="filter-select"
         value={rule.value === false ? 'false' : 'true'}
-        onChange={(e) => onChange(e.target.value === 'true')}
-      >
-        <option value="true">{t.filterChecked}</option>
-        <option value="false">{t.filterUnchecked}</option>
-      </select>
+        options={[
+          { value: 'true', label: t.filterChecked },
+          { value: 'false', label: t.filterUnchecked },
+        ]}
+        onChange={(v) => onChange(v === 'true')}
+      />
     );
   }
 

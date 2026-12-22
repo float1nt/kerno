@@ -1,11 +1,17 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
   CloudOff,
   ListTree,
   Maximize2,
   Minimize2,
   Moon,
+  Redo2,
+  Save,
   Sun,
+  Undo2,
 } from 'lucide-react';
 import type { ExternalChangePayload } from '../shared/types';
 import { isTauriRuntime } from './api/client';
@@ -23,7 +29,37 @@ export function App() {
   const init = useWorkspaceStore((s) => s.init);
   const activeId = useWorkspaceStore((s) => s.activeId);
   const activeType = useWorkspaceStore((s) => s.activeType);
+  const canGoBack = useWorkspaceStore((s) => s.backStack.length > 0);
+  const canGoForward = useWorkspaceStore((s) => s.forwardStack.length > 0);
+  const goBack = useWorkspaceStore((s) => s.goBack);
+  const goForward = useWorkspaceStore((s) => s.goForward);
+  const flushActiveEditor = useWorkspaceStore((s) => s.flushActiveEditor);
+  const editorActions = useWorkspaceStore((s) => s.editorActions);
+  const activeBreadcrumb = useWorkspaceStore((s) => s.activeBreadcrumb);
+  const selectItem = useWorkspaceStore((s) => s.selectItem);
   const saveStatus = useWorkspaceStore((s) => s.saveStatus);
+  const [savedFlash, setSavedFlash] = useState(false);
+  const savedFlashTimerRef = useRef<number | null>(null);
+
+  const handleManualSave = useCallback(async () => {
+    await flushActiveEditor();
+    setSavedFlash(true);
+    if (savedFlashTimerRef.current !== null) {
+      window.clearTimeout(savedFlashTimerRef.current);
+    }
+    savedFlashTimerRef.current = window.setTimeout(() => {
+      setSavedFlash(false);
+      savedFlashTimerRef.current = null;
+    }, 1200);
+  }, [flushActiveEditor]);
+
+  useEffect(() => {
+    return () => {
+      if (savedFlashTimerRef.current !== null) {
+        window.clearTimeout(savedFlashTimerRef.current);
+      }
+    };
+  }, []);
   const navItems = useWorkspaceStore((s) => s.navItems);
   const toastMessage = useWorkspaceStore((s) => s.toastMessage);
   const theme = useWorkspaceStore((s) => s.theme);
@@ -96,6 +132,61 @@ export function App() {
     };
   }, []);
 
+  // 全局快捷键：Cmd+[ / Alt+← 后退，Cmd+] / Alt+→ 前进，Cmd+S 立即落盘，数据库视图支持 Cmd+Z / Cmd+Shift+Z；并支持鼠标侧键前进/后退
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inEditableInput =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        Boolean(target?.isContentEditable);
+
+      if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+        const keyLower = e.key.toLowerCase();
+        if (!e.shiftKey && e.key === '[') {
+          e.preventDefault();
+          void goBack();
+        } else if (!e.shiftKey && e.key === ']') {
+          e.preventDefault();
+          void goForward();
+        } else if (!e.shiftKey && keyLower === 's') {
+          e.preventDefault();
+          void handleManualSave();
+        } else if (activeType === 'database' && !inEditableInput && keyLower === 'z') {
+          e.preventDefault();
+          if (e.shiftKey) {
+            editorActions?.redo();
+          } else {
+            editorActions?.undo();
+          }
+        }
+      } else if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          void goBack();
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          void goForward();
+        }
+      }
+    };
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button === 3) {
+        e.preventDefault();
+        void goBack();
+      } else if (e.button === 4) {
+        e.preventDefault();
+        void goForward();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('mouseup', onMouseUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+  }, [activeType, editorActions, goBack, goForward, handleManualSave]);
+
   const activeNav = navItems.find((n) => n.id === activeId);
 
   return (
@@ -104,15 +195,58 @@ export function App() {
 
       <main className="main-pane">
         <header className="topbar">
-          <div className="topbar-breadcrumb">
-            {activeNav ? (
-              <>
-                <span>{activeNav.icon}</span>
-                <span>{activeNav.title}</span>
-              </>
-            ) : (
-              <span>Kerno</span>
-            )}
+          <div className="topbar-left">
+            <div className="topbar-nav-history">
+              <button
+                type="button"
+                className="topbar-icon-btn"
+                disabled={!canGoBack}
+                title={t.navBack}
+                aria-label={t.navBack}
+                onClick={() => void goBack()}
+              >
+                <ChevronLeft size={ICON_SIZE.md} />
+              </button>
+              <button
+                type="button"
+                className="topbar-icon-btn"
+                disabled={!canGoForward}
+                title={t.navForward}
+                aria-label={t.navForward}
+                onClick={() => void goForward()}
+              >
+                <ChevronRight size={ICON_SIZE.md} />
+              </button>
+            </div>
+
+            <div className="topbar-breadcrumb">
+              {activeBreadcrumb ? (
+                <>
+                  {activeBreadcrumb.parent && (
+                    <>
+                      <button
+                        type="button"
+                        className="breadcrumb-parent-btn"
+                        onClick={() => void selectItem(activeBreadcrumb.parent!.id, 'database')}
+                      >
+                        <span>{activeBreadcrumb.parent.icon}</span>
+                        <span>{activeBreadcrumb.parent.title}</span>
+                      </button>
+                      <span className="breadcrumb-sep">/</span>
+                    </>
+                  )}
+                  <span>{activeBreadcrumb.icon}</span>
+                  <span>{activeBreadcrumb.title}</span>
+                </>
+              ) : activeNav ? (
+                <>
+                  <span>{activeNav.icon}</span>
+                  <span>{activeNav.title}</span>
+                </>
+              ) : (
+                <span>Kerno</span>
+              )}
+            </div>
           </div>
 
           <div className="topbar-right-group">
@@ -125,6 +259,43 @@ export function App() {
             )}
 
             <div className="topbar-tools">
+              {activeId && (
+                <>
+                  <button
+                    type="button"
+                    className="topbar-icon-btn"
+                    disabled={!editorActions?.canUndo}
+                    title={t.editorUndo}
+                    aria-label={t.editorUndo}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => editorActions?.undo()}
+                  >
+                    <Undo2 size={ICON_SIZE.md} />
+                  </button>
+                  <button
+                    type="button"
+                    className="topbar-icon-btn"
+                    disabled={!editorActions?.canRedo}
+                    title={t.editorRedo}
+                    aria-label={t.editorRedo}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => editorActions?.redo()}
+                  >
+                    <Redo2 size={ICON_SIZE.md} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`topbar-icon-btn ${savedFlash || saveStatus === 'dirty' ? 'active' : ''}`}
+                    title={savedFlash ? t.statusSaved : t.editorSave}
+                    aria-label={t.editorSave}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => void handleManualSave()}
+                  >
+                    {savedFlash ? <Check size={ICON_SIZE.md} /> : <Save size={ICON_SIZE.md} />}
+                  </button>
+                  <span className="toolbar-divider" aria-hidden="true" />
+                </>
+              )}
               {activeType === 'page' && (
                 <button
                   type="button"
