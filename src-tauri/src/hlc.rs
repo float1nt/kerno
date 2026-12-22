@@ -30,6 +30,24 @@ impl HlcClock {
         }
     }
 
+    /// 跨进程时钟对齐：观察外部进程（如 CLI / Desktop）已落盘的 HLC，确保后续生成的 HLC 严格单调递增
+    pub fn observe(&mut self, remote_hlc: &str) {
+        let parts: Vec<&str> = remote_hlc.split('-').collect();
+        if parts.len() < 2 {
+            return;
+        }
+        let Ok(remote_ms) = parts[0].parse::<i64>() else {
+            return;
+        };
+        let remote_cnt = parts[1].parse::<u16>().unwrap_or(0);
+        if remote_ms > self.last_ms {
+            self.last_ms = remote_ms;
+            self.counter = remote_cnt;
+        } else if remote_ms == self.last_ms && remote_cnt > self.counter {
+            self.counter = remote_cnt;
+        }
+    }
+
     pub fn next(&mut self, now_ms: Option<i64>) -> String {
         let ms = now_ms.unwrap_or_else(|| Utc::now().timestamp_millis());
         if ms > self.last_ms {

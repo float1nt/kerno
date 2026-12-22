@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -139,8 +139,17 @@ export function DatabaseHost({
   }, [flushPendingViewSave]);
 
   const activeView = views.find((v) => v.id === activeViewId) ?? views[0] ?? null;
-  const activeFilter = activeView?.config.filter ?? null;
-  const activeSorts = activeView?.config.sorts ?? [];
+  const activeViewType = activeView?.view_type ?? 'table';
+  const filterKey = JSON.stringify(activeView?.config.filter ?? null);
+  const sortsKey = JSON.stringify(activeView?.config.sorts ?? []);
+  const activeFilter = useMemo<FilterNode | null>(
+    () => JSON.parse(filterKey) as FilterNode | null,
+    [filterKey],
+  );
+  const activeSorts = useMemo<SortRule[]>(
+    () => JSON.parse(sortsKey) as SortRule[],
+    [sortsKey],
+  );
 
   const selectProps = propertyDefs.filter((p) => p.prop_type === 'select');
   const dateProps = propertyDefs.filter((p) => p.prop_type === 'date');
@@ -153,14 +162,13 @@ export function DatabaseHost({
       ? activeView.config.date_prop_id
       : (dateProps[0]?.id ?? '');
 
-  /** 拉取当前视图数据（支持新建中 404 短退避重试，防 /内嵌数据库 挂载竞态） */
+  /** 拉取当前视图数据（按原始字符串 key 稳定依赖，彻底杜绝 setViews 触发无限重查抖动） */
   const fetchData = useCallback(
     async (retryCount = 0) => {
       try {
         setNotFound(false);
 
-        // 1. 先查出元数据与初始视图（或在已有 activeView 时按视图类型精准查询）
-        const curViewType = activeView?.view_type ?? 'table';
+        const curViewType = activeViewType;
 
         if (curViewType === 'board' && resolvedGroupPropId) {
           const res = await apiClient.queryBoardView({
@@ -229,17 +237,16 @@ export function DatabaseHost({
         setLoading(false);
       }
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       dbId,
-      activeView?.id,
-      activeView?.view_type,
-      activeFilter,
-      activeSorts,
+      activeViewType,
+      filterKey,
+      sortsKey,
       resolvedGroupPropId,
       resolvedDatePropId,
       calYear,
       calMonth,
-      activeViewId,
     ],
   );
 

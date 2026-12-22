@@ -358,6 +358,21 @@ export interface WorkspaceInfo {
   page_count: number;
 }
 
+export interface CliInfo {
+  executable_path: string;
+  data_dir: string;
+  db_path: string;
+  is_dev_mode: boolean;
+  install_cmd: string;
+}
+
+export interface ExternalChangePayload {
+  max_seq: number;
+  full_reload: boolean;
+  affected_page_ids: string[];
+  affected_db_ids: string[];
+}
+
 export interface GcAssetsResult {
   scanned: number;
   deleted_count: number;

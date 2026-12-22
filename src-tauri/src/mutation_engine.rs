@@ -31,6 +31,15 @@ pub fn apply_ops(
     let mut last_hlc = String::new();
 
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    // 跨进程 HLC 单调性保证：在 BEGIN IMMEDIATE 写锁内同步最新落盘的 last_hlc
+    if let Some(db_last_hlc) = tx
+        .query_row("SELECT value FROM local_meta WHERE key = 'last_hlc'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?
+    {
+        clock.observe(&db_last_hlc);
+    }
     {
         let mut ins_log = tx.prepare(
             "INSERT INTO op_log
@@ -136,6 +145,14 @@ fn exec_single_op(
                     )
                     .optional()?;
                 if let Some((pid, par, pg, bt, rk, ct, pt)) = prev {
+                    // 保留原块的 @mention 关系，避免撤销编辑时丢失反向链接
+                    let prev_mentions: Vec<String> = {
+                        let mut m_stmt = tx.prepare_cached(
+                            "SELECT target_id FROM block_links WHERE source_id = ?1 AND link_type = 'mention'",
+                        )?;
+                        let mapped = m_stmt.query_map(params![id], |r| r.get::<_, String>(0))?;
+                        mapped.collect::<std::result::Result<Vec<_>, _>>()?
+                    };
                     Some(MutationOp::UpsertBlock {
                         id: pid,
                         parent_id: par,
@@ -144,7 +161,7 @@ fn exec_single_op(
                         rank: rk,
                         content: serde_json::from_str(&ct).unwrap_or(Value::Object(Default::default())),
                         plain_text: pt,
-                        mentions: vec![],
+                        mentions: prev_mentions,
                     })
                 } else {
                     Some(MutationOp::SoftDeleteBlock { id: id.clone() })

@@ -3,6 +3,7 @@ import type {
   ApplyOpsResult,
   BoardQueryResult,
   BoardQuerySpec,
+  CliInfo,
   DatabaseRowOption,
   GcAssetsResult,
   MarkdownExportResult,
@@ -151,6 +152,11 @@ export const apiClient = {
   getWorkspaceInfo(): Promise<WorkspaceInfo> {
     if (isTauriRuntime()) return invoke<WorkspaceInfo>('get_workspace_info');
     return requestJson<WorkspaceInfo>('/api/workspace/info');
+  },
+
+  getCliInfo(): Promise<CliInfo | null> {
+    if (isTauriRuntime()) return invoke<CliInfo>('get_cli_info');
+    return Promise.resolve(null);
   },
 
   gcAssets(graceDays = 7): Promise<GcAssetsResult> {

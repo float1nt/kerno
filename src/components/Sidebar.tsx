@@ -268,7 +268,7 @@ export function Sidebar() {
   return (
     <aside className="sidebar">
       <div className="sidebar-brand">
-        <span className="brand-dot">K</span>
+        <img src="/kerno-icon.svg" alt="Kerno" className="brand-dot" />
         <div>
           <div className="brand-name">Kerno</div>
           <div className="brand-sub">Local-First SQLite</div>

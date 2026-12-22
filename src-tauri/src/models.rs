@@ -422,3 +422,20 @@ pub struct UploadAssetResult {
     pub hash: String,
     pub size: usize,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CliInfo {
+    pub executable_path: String,
+    pub data_dir: String,
+    pub db_path: String,
+    pub is_dev_mode: bool,
+    pub install_cmd: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExternalChangePayload {
+    pub max_seq: i64,
+    pub full_reload: bool,
+    pub affected_page_ids: Vec<String>,
+    pub affected_db_ids: Vec<String>,
+}

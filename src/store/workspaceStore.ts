@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { v7 as uuidv7 } from 'uuid';
 import { generateKeyBetween, generateNKeysBetween } from 'fractional-indexing';
-import type { NavItem, TrashItem } from '../../shared/types';
+import type { ExternalChangePayload, NavItem, TrashItem } from '../../shared/types';
 import { apiClient } from '../api/client';
 import type { SaveStatus } from '../editor/syncController';
 
@@ -67,6 +67,7 @@ interface WorkspaceState {
   showToast: (msg: string) => void;
   registerFlushHandler: (fn: (() => Promise<void>) | null) => void;
   flushActiveEditor: () => Promise<void>;
+  handleExternalChange: (payload: ExternalChangePayload) => Promise<void>;
 }
 
 let toastTimer: number | null = null;
@@ -404,6 +405,42 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const fn = get().flushHandler;
     if (fn) {
       await fn();
+    }
+  },
+
+  async handleExternalChange(payload) {
+    await get().refreshNav();
+    if (get().trashOpen) {
+      await get().refreshTrash();
+    }
+
+    const state = get();
+    const dbsToBump = payload.full_reload
+      ? state.navItems.filter((n) => n.type === 'database').map((n) => n.id)
+      : payload.affected_db_ids;
+
+    if (dbsToBump.length > 0) {
+      set((s) => {
+        const next = { ...s.dbVersionMap };
+        for (const dbId of dbsToBump) {
+          next[dbId] = (next[dbId] ?? 0) + 1;
+        }
+        return { dbVersionMap: next };
+      });
+    }
+
+    const activeId = state.activeId;
+    if (
+      activeId &&
+      state.activeType === 'page' &&
+      (payload.full_reload || payload.affected_page_ids.includes(activeId))
+    ) {
+      if (state.saveStatus === 'saved') {
+        set((s) => ({ pageReloadKey: s.pageReloadKey + 1 }));
+        state.showToast('已同步外部 CLI 更新');
+      } else {
+        state.showToast('当前页面已被外部 CLI 更新，保存后可刷新查看');
+      }
     }
   },
 }));

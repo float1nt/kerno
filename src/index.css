@@ -54,15 +54,13 @@ body,
 }
 
 .brand-dot {
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   border-radius: 7px;
-  background: #2f2f2f;
-  color: #fff;
-  font-weight: 700;
-  display: grid;
-  place-items: center;
-  font-size: 14px;
+  display: block;
+  flex-shrink: 0;
+  object-fit: cover;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.14));
 }
 
 .brand-name {
@@ -640,6 +638,8 @@ body,
   background: var(--bg-sidebar);
   padding: 4px 8px;
   border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .db-table-wrap {
@@ -2115,4 +2115,19 @@ tr:hover .open-row-btn {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+}
+.cli-cmd-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.cli-cmd-text {
+  flex: 1;
+  font-size: 11px;
+  word-break: break-all;
+  color: var(--text);
 }

@@ -9,6 +9,7 @@ import {
   Moon,
   Sun,
 } from 'lucide-react';
+import type { ExternalChangePayload } from '../shared/types';
 import { isTauriRuntime } from './api/client';
 import { useWorkspaceStore } from './store/workspaceStore';
 import { Sidebar } from './components/Sidebar';
@@ -51,6 +52,7 @@ export function App() {
     document.addEventListener('visibilitychange', onBlurOrHide);
 
     let unlistenClose: (() => void) | null = null;
+    let unlistenExternal: (() => void) | null = null;
     if (isTauriRuntime()) {
       void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
         const win = getCurrentWindow();
@@ -69,12 +71,22 @@ export function App() {
           }
         });
       });
+
+      void import('@tauri-apps/api/event').then(async ({ listen }) => {
+        unlistenExternal = await listen<ExternalChangePayload>(
+          'kerno://external-change',
+          (event) => {
+            void useWorkspaceStore.getState().handleExternalChange(event.payload);
+          },
+        );
+      });
     }
 
     return () => {
       window.removeEventListener('blur', onBlurOrHide);
       document.removeEventListener('visibilitychange', onBlurOrHide);
       unlistenClose?.();
+      unlistenExternal?.();
     };
   }, []);
 

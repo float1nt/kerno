@@ -5,7 +5,7 @@ use crate::assets::{gc_assets as run_gc_assets, get_workspace_info as query_work
 use crate::db::AppState;
 use crate::markdown_io::{export_markdown_directory as run_export_md, import_markdown_files as run_import_md};
 use crate::models::{
-    ApplyOpsResult, BoardQueryResult, BoardQuerySpec, DatabaseRowOption, GcAssetsResult,
+    ApplyOpsResult, BoardQueryResult, BoardQuerySpec, CliInfo, DatabaseRowOption, GcAssetsResult,
     MarkdownExportResult, MarkdownImportAsset, MarkdownImportFile, MarkdownImportResult,
     MutationOp, NavItem, PageBundle, SearchHit, TrashItem, UploadAssetResult, ViewQueryResult,
     ViewQuerySpec, WorkspaceInfo,
@@ -38,15 +38,19 @@ pub fn apply_ops(
 ) -> Result<ApplyOpsResult, String> {
     let mut conn = state.write_conn.lock().map_err(|e| e.to_string())?;
     let mut clk = state.clock.lock().map_err(|e| e.to_string())?;
-    exec_apply_ops(&mut conn, &mut clk, &ops, record_undo.unwrap_or(true))
-        .map_err(|e| e.to_string())
+    let res = exec_apply_ops(&mut conn, &mut clk, &ops, record_undo.unwrap_or(true))
+        .map_err(|e| e.to_string())?;
+    state.record_local_op_seq(&conn);
+    Ok(res)
 }
 
 #[tauri::command]
 pub fn undo_tx(state: State<'_, AppState>, tx_id: String) -> Result<ApplyOpsResult, String> {
     let mut conn = state.write_conn.lock().map_err(|e| e.to_string())?;
     let mut clk = state.clock.lock().map_err(|e| e.to_string())?;
-    exec_undo_tx(&mut conn, &mut clk, &tx_id).map_err(|e| e.to_string())
+    let res = exec_undo_tx(&mut conn, &mut clk, &tx_id).map_err(|e| e.to_string())?;
+    state.record_local_op_seq(&conn);
+    Ok(res)
 }
 
 #[tauri::command]
@@ -117,14 +121,36 @@ pub fn import_markdown_files(
 ) -> Result<MarkdownImportResult, String> {
     let mut conn = state.write_conn.lock().map_err(|e| e.to_string())?;
     let mut clk = state.clock.lock().map_err(|e| e.to_string())?;
-    run_import_md(
+    let res = run_import_md(
         &mut conn,
         &mut clk,
         &state.assets_dir,
         &files,
         assets.as_deref().unwrap_or(&[]),
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    state.record_local_op_seq(&conn);
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn get_cli_info(state: State<'_, AppState>) -> Result<CliInfo, String> {
+    let exe_path = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| "/Applications/Kerno.app/Contents/MacOS/kerno".to_string());
+    let data_dir = state.data_dir.to_string_lossy().to_string();
+    let db_path = state.db_path.to_string_lossy().to_string();
+    let install_cmd = format!(
+        "mkdir -p ~/.local/bin && ln -sf \"{}\" ~/.local/bin/kerno",
+        exe_path
+    );
+    Ok(CliInfo {
+        executable_path: exe_path,
+        data_dir,
+        db_path,
+        is_dev_mode: cfg!(debug_assertions),
+        install_cmd,
+    })
 }
 
 #[tauri::command]

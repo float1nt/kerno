@@ -1,9 +1,10 @@
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use chrono::Utc;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Mutex;
 use uuid::Uuid;
 
@@ -18,10 +19,134 @@ pub struct AppState {
     pub write_conn: Mutex<Connection>,
     pub read_conn: Mutex<Connection>,
     pub clock: Mutex<HlcClock>,
+    pub data_dir: PathBuf,
     pub db_path: PathBuf,
     pub assets_dir: PathBuf,
     pub exports_dir: PathBuf,
     pub device_id: String,
+    pub last_local_op_seq: AtomicI64,
+}
+
+impl AppState {
+    pub fn record_local_op_seq(&self, conn: &Connection) {
+        if let Ok(seq) = query_max_op_seq(conn) {
+            self.last_local_op_seq.fetch_max(seq, Ordering::SeqCst);
+        }
+    }
+}
+
+pub fn query_max_op_seq(conn: &Connection) -> Result<i64> {
+    let seq: i64 = conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM op_log", [], |r| r.get(0))?;
+    Ok(seq)
+}
+
+pub struct CliState {
+    pub conn: Connection,
+    pub clock: Option<HlcClock>,
+    pub data_dir: PathBuf,
+    pub db_path: PathBuf,
+    pub assets_dir: PathBuf,
+    pub exports_dir: PathBuf,
+    pub device_id: String,
+    pub read_only: bool,
+}
+
+/// 打开原生 CLI 工作区连接：
+/// - 默认禁止自动创建幽灵库，仅当 allow_init=true 且非 read_only 时才初始化新库
+/// - read_only 模式从 SQLite 驱动层锁死（绝不执行 WAL/建表写语句）
+/// - 写模式使用独立临时 device_id（cli_<8hex>），绝不覆盖桌面端 local_meta.device_id
+pub fn open_cli_state(data_dir: &Path, read_only: bool, allow_init: bool) -> Result<CliState> {
+    let db_path = data_dir.join("workspace.db");
+    let assets_dir = data_dir.join("assets");
+    let exports_dir = data_dir.join("exports");
+
+    if !db_path.exists() {
+        if read_only {
+            return Err(anyhow!(
+                "Workspace database not found: {} (cannot initialize in --read-only mode)",
+                db_path.display()
+            ));
+        }
+        if !allow_init {
+            return Err(anyhow!(
+                "Workspace database not found: {}\nHint: launch Kerno.app once, specify --data-dir / KERNO_DATA_DIR, or pass --init to create a new workspace.",
+                db_path.display()
+            ));
+        }
+        fs::create_dir_all(data_dir)?;
+    }
+
+    if read_only {
+        let conn = Connection::open_with_flags(
+            &db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.execute_batch(
+            "PRAGMA busy_timeout = 5000;
+             PRAGMA query_only   = ON;",
+        )?;
+        let device_id = conn
+            .query_row("SELECT value FROM local_meta WHERE key = 'device_id'", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?
+            .unwrap_or_else(|| "readonly".to_string());
+        return Ok(CliState {
+            conn,
+            clock: None,
+            data_dir: data_dir.to_path_buf(),
+            db_path,
+            assets_dir,
+            exports_dir,
+            device_id,
+            read_only: true,
+        });
+    }
+
+    fs::create_dir_all(&assets_dir)?;
+    fs::create_dir_all(&exports_dir)?;
+
+    let conn = Connection::open(&db_path)?;
+    configure_connection(&conn, true)?;
+    conn.execute_batch(SCHEMA_SQL)?;
+
+    // 若是全新初始化的库，写入基础元数据但不强行塞示例页（保持 CLI --init 干净）
+    let existing_dev: Option<String> = conn
+        .query_row("SELECT value FROM local_meta WHERE key = 'device_id'", [], |r| r.get(0))
+        .optional()?;
+    if existing_dev.is_none() {
+        let full = Uuid::now_v7().to_string();
+        let id = full[full.len().saturating_sub(12)..].to_string();
+        conn.execute(
+            "INSERT INTO local_meta(key, value) VALUES ('device_id', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [&id],
+        )?;
+        conn.execute(
+            "INSERT INTO local_meta(key, value) VALUES ('schema_version', '1')
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [],
+        )?;
+    }
+
+    // CLI 进程始终使用独立临时 cli_<8hex> device_id，避免与运行中的 Kerno.app 在同毫秒发生 HLC 碰撞
+    let full = Uuid::now_v7().to_string();
+    let cli_device_id = format!("cli_{}", &full[full.len().saturating_sub(8)..]);
+    let last_hlc: Option<String> = conn
+        .query_row("SELECT value FROM local_meta WHERE key = 'last_hlc'", [], |r| r.get(0))
+        .optional()?;
+    let clock = HlcClock::new(cli_device_id.clone(), last_hlc.as_deref());
+
+    Ok(CliState {
+        conn,
+        clock: Some(clock),
+        data_dir: data_dir.to_path_buf(),
+        db_path,
+        assets_dir,
+        exports_dir,
+        device_id: cli_device_id,
+        read_only: false,
+    })
 }
 
 fn configure_connection(conn: &Connection, enable_wal: bool) -> Result<()> {
@@ -90,14 +215,18 @@ pub fn open_app_state(data_dir: &Path, seed_if_empty: bool) -> Result<AppState> 
         }
     }
 
+    let initial_seq = query_max_op_seq(&write_conn).unwrap_or(0);
+
     Ok(AppState {
         write_conn: Mutex::new(write_conn),
         read_conn: Mutex::new(read_conn),
         clock: Mutex::new(clock),
+        data_dir: data_dir.to_path_buf(),
         db_path,
         assets_dir,
         exports_dir,
         device_id,
+        last_local_op_seq: AtomicI64::new(initial_seq),
     })
 }
 

@@ -13,7 +13,7 @@ use crate::assets::save_asset;
 use crate::hlc::HlcClock;
 use crate::models::{
     BlockRow, MarkdownExportResult, MarkdownImportAsset, MarkdownImportFile, MarkdownImportResult,
-    MutationOp, SelectOption, ViewQuerySpec,
+    MutationOp, PageBundle, SelectOption, ViewQuerySpec,
 };
 use crate::mutation_engine::apply_ops;
 use crate::query_compiler::{execute_two_stage_view_query, parse_block_row};
@@ -1353,4 +1353,587 @@ pub fn import_markdown_files(
         resolved_mentions,
         root_page_ids,
     })
+}
+
+// ============================================================
+// 三、单页零磁盘 I/O Markdown 双向转换（供 CLI 复用）
+// ============================================================
+
+fn block_display_title(b: &BlockRow) -> String {
+    b.content
+        .get("title")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| if !b.plain_text.is_empty() { Some(b.plain_text.as_str()) } else { None })
+        .unwrap_or("无标题")
+        .to_string()
+}
+
+fn collect_referenced_ids(blocks: &[BlockRow]) -> Vec<String> {
+    let mut ids: HashSet<String> = HashSet::new();
+    for b in blocks {
+        if b.block_type == "linked_view" {
+            if let Some(tid) = b.content.get("targetDbId").and_then(|v| v.as_str()) {
+                if !tid.is_empty() {
+                    ids.insert(tid.to_string());
+                }
+            }
+        }
+        if let Some(arr) = b.content.get("inlineContent").and_then(|v| v.as_array()) {
+            for item in arr {
+                if item.get("type").and_then(|v| v.as_str()) == Some("pageMention") {
+                    if let Some(pid) = item
+                        .get("props")
+                        .and_then(|p| p.get("pageId"))
+                        .and_then(|v| v.as_str())
+                    {
+                        if !pid.is_empty() {
+                            ids.insert(pid.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ids.into_iter().collect()
+}
+
+fn load_titles_by_ids(conn: &Connection, ids: &[String]) -> Result<HashMap<String, String>> {
+    let mut out = HashMap::new();
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    let placeholders = vec!["?"; ids.len()].join(",");
+    let sql = format!(
+        "SELECT id, content, plain_text FROM blocks WHERE id IN ({}) AND deleted_at IS NULL",
+        placeholders
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let params = rusqlite::params_from_iter(ids.iter());
+    let rows = stmt.query_map(params, |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+    })?;
+    for row in rows {
+        let (id, c_str, pt) = row?;
+        let c: Value = serde_json::from_str(&c_str).unwrap_or(json!({}));
+        let title = c
+            .get("title")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .or_else(|| if !pt.is_empty() { Some(pt.as_str()) } else { None })
+            .unwrap_or("无标题")
+            .to_string();
+        out.insert(id, title);
+    }
+    Ok(out)
+}
+
+fn render_inline_pure(val: &Value, title_map: &HashMap<String, String>) -> String {
+    let Some(arr) = val.as_array() else {
+        return String::new();
+    };
+    let mut out = String::new();
+    for item in arr {
+        let t = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        match t {
+            "text" => {
+                let mut txt = item.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let st = item.get("styles");
+                if st.and_then(|s| s.get("code")).and_then(|v| v.as_bool()).unwrap_or(false) {
+                    txt = format!("`{}`", txt);
+                }
+                if st.and_then(|s| s.get("bold")).and_then(|v| v.as_bool()).unwrap_or(false) {
+                    txt = format!("**{}**", txt);
+                }
+                if st.and_then(|s| s.get("italic")).and_then(|v| v.as_bool()).unwrap_or(false) {
+                    txt = format!("*{}*", txt);
+                }
+                if st.and_then(|s| s.get("strike")).and_then(|v| v.as_bool()).unwrap_or(false) {
+                    txt = format!("~~{}~~", txt);
+                }
+                out.push_str(&txt);
+            }
+            "link" => {
+                let href = item.get("href").and_then(|v| v.as_str()).unwrap_or("");
+                let label = item
+                    .get("content")
+                    .map(|c| render_inline_pure(c, title_map))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| href.to_string());
+                out.push_str(&format!("[{}]({})", label, href));
+            }
+            "pageMention" => {
+                let props = item.get("props");
+                let pid = props.and_then(|p| p.get("pageId")).and_then(|v| v.as_str());
+                let fallback = props
+                    .and_then(|p| p.get("title"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("无标题");
+                let label = pid
+                    .and_then(|id| title_map.get(id))
+                    .map(|s| s.as_str())
+                    .unwrap_or(fallback);
+                out.push_str(&format!("[[{}]]", label));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// 零全表扫描、零磁盘写入的单页 Markdown 正文渲染
+pub fn render_page_to_markdown(conn: &Connection, bundle: &PageBundle) -> Result<String> {
+    let ref_ids = collect_referenced_ids(&bundle.blocks);
+    let title_map = load_titles_by_ids(conn, &ref_ids)?;
+
+    let mut by_parent: HashMap<&str, Vec<&BlockRow>> = HashMap::new();
+    for b in &bundle.blocks {
+        if let Some(pid) = b.parent_id.as_deref() {
+            by_parent.entry(pid).or_default().push(b);
+        }
+    }
+
+    fn walk<'a>(
+        parent_id: &str,
+        depth: usize,
+        by_parent: &HashMap<&'a str, Vec<&'a BlockRow>>,
+        title_map: &HashMap<String, String>,
+        lines: &mut Vec<String>,
+    ) {
+        let Some(children) = by_parent.get(parent_id) else {
+            return;
+        };
+        let indent = "  ".repeat(depth);
+        for blk in children {
+            match blk.block_type.as_str() {
+                "page" | "database" => {
+                    let kind = if blk.block_type == "database" { "数据库" } else { "子页面" };
+                    lines.push(format!("{}- [[{}]] ({}: `{}`)", indent, block_display_title(blk), kind, blk.id));
+                    continue;
+                }
+                "linked_view" => {
+                    let target_title = blk
+                        .content
+                        .get("targetDbId")
+                        .and_then(|v| v.as_str())
+                        .and_then(|id| title_map.get(id))
+                        .cloned()
+                        .unwrap_or_else(|| "未绑定数据库".to_string());
+                    lines.push(format!("{}- [关联视图: {}]", indent, target_title));
+                    continue;
+                }
+                "image" => {
+                    let props = blk.content.get("props");
+                    let url = props.and_then(|p| p.get("url")).and_then(|v| v.as_str()).unwrap_or("");
+                    let caption = props.and_then(|p| p.get("caption")).and_then(|v| v.as_str()).unwrap_or("");
+                    if !url.is_empty() {
+                        lines.push(format!("{}![{}]({})", indent, caption, url));
+                        lines.push(String::new());
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+
+            let inline_md = if let Some(ic) = blk.content.get("inlineContent") {
+                render_inline_pure(ic, title_map)
+            } else {
+                blk.plain_text.clone()
+            };
+
+            match blk.block_type.as_str() {
+                "heading" => {
+                    let lvl = blk
+                        .content
+                        .get("props")
+                        .and_then(|p| p.get("level"))
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(2)
+                        .clamp(1, 6) as usize;
+                    lines.push(format!("{} {}", "#".repeat(lvl), inline_md));
+                    lines.push(String::new());
+                }
+                "bulletListItem" => lines.push(format!("{}- {}", indent, inline_md)),
+                "numberedListItem" => lines.push(format!("{}1. {}", indent, inline_md)),
+                "checkListItem" => {
+                    let chk = blk
+                        .content
+                        .get("props")
+                        .and_then(|p| p.get("checked"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    lines.push(format!("{}- [{}] {}", indent, if chk { "x" } else { " " }, inline_md));
+                }
+                "codeBlock" => {
+                    let lang = blk
+                        .content
+                        .get("props")
+                        .and_then(|p| p.get("language"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    lines.push(format!("{}```{}", indent, lang));
+                    lines.push(blk.plain_text.clone());
+                    lines.push(format!("{}```", indent));
+                    lines.push(String::new());
+                }
+                "quote" => {
+                    lines.push(format!("{}> {}", indent, inline_md));
+                    lines.push(String::new());
+                }
+                _ => {
+                    if !inline_md.trim().is_empty() {
+                        lines.push(format!("{}{}", indent, inline_md));
+                        lines.push(String::new());
+                    }
+                }
+            }
+            walk(&blk.id, depth + 1, by_parent, title_map, lines);
+        }
+    }
+
+    let mut lines: Vec<String> = Vec::new();
+    walk(&bundle.page.id, 0, &by_parent, &title_map, &mut lines);
+    let mut text = lines.join("\n").trim().to_string();
+    while text.contains("\n\n\n") {
+        text = text.replace("\n\n\n", "\n\n");
+    }
+    Ok(text)
+}
+
+/// 将 Markdown 正文解析为原生 Kerno MutationOp::UpsertBlock 列表（含 [[双链]] -> pageMention）
+pub fn parse_markdown_to_block_ops(
+    conn: &Connection,
+    page_id: &str,
+    parent_id: &str,
+    markdown: &str,
+    start_after_rank: Option<&str>,
+) -> Result<Vec<MutationOp>> {
+    if markdown.trim().is_empty() {
+        return Ok(vec![]);
+    }
+
+    let mut title_map: HashMap<String, PageMeta> = HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, content, plain_text FROM blocks WHERE type IN ('page', 'database') AND deleted_at IS NULL",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+        })?;
+        for row in rows {
+            let (id, c_str, pt) = row?;
+            let c: Value = serde_json::from_str(&c_str).unwrap_or(json!({}));
+            let title = c
+                .get("title")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&pt)
+                .to_string();
+            let icon = c.get("icon").and_then(|v| v.as_str()).unwrap_or("📄").to_string();
+            if !title.is_empty() {
+                title_map.insert(title.to_lowercase(), PageMeta { id, title, icon });
+            }
+        }
+    }
+
+    let flush_text = |buf: &mut String,
+                      styles: &Value,
+                      inline: &mut Vec<Value>,
+                      plain: &mut String,
+                      mentions: &mut HashSet<String>| {
+        if buf.is_empty() {
+            return;
+        }
+        let text = std::mem::take(buf);
+        let mut rest = text.as_str();
+        while let Some(start) = rest.find("[[") {
+            if let Some(rel_end) = rest[start + 2..].find("]]") {
+                let before = &rest[..start];
+                if !before.is_empty() {
+                    inline.push(json!({ "type": "text", "text": before, "styles": styles }));
+                    plain.push_str(before);
+                }
+                let inner = &rest[start + 2..start + 2 + rel_end];
+                let target = inner.split('|').next().unwrap_or("").trim().to_lowercase();
+                if let Some(m) = title_map.get(&target) {
+                    inline.push(json!({
+                        "type": "pageMention",
+                        "props": { "pageId": m.id, "title": m.title, "icon": m.icon }
+                    }));
+                    plain.push_str(&format!("@{}", m.title));
+                    mentions.insert(m.id.clone());
+                } else {
+                    let raw = format!("[[{}]]", inner);
+                    inline.push(json!({ "type": "text", "text": raw, "styles": styles }));
+                    plain.push_str(&raw);
+                }
+                rest = &rest[start + 2 + rel_end + 2..];
+            } else {
+                break;
+            }
+        }
+        if !rest.is_empty() {
+            inline.push(json!({ "type": "text", "text": rest, "styles": styles }));
+            plain.push_str(rest);
+        }
+    };
+
+    let md_opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES;
+    let parser = Parser::new_ext(markdown, md_opts);
+
+    struct BuiltBlock {
+        block_type: String,
+        props: Value,
+        inline: Vec<Value>,
+        plain: String,
+        mentions: Vec<String>,
+    }
+
+    let mut built: Vec<BuiltBlock> = Vec::new();
+    let mut cur_type: Option<String> = None;
+    let mut cur_props: Value = json!({});
+    let mut cur_inline: Vec<Value> = Vec::new();
+    let mut cur_plain = String::new();
+    let mut cur_mentions: HashSet<String> = HashSet::new();
+    let mut text_buf = String::new();
+
+    let mut bold = false;
+    let mut italic = false;
+    let mut strike = false;
+    let mut in_list_ordered: Vec<bool> = Vec::new();
+    let mut in_code_block = false;
+    let mut in_image: Option<(String, String)> = None;
+    let mut in_link: Option<(String, String)> = None;
+
+    let make_styles = |b: bool, i: bool, s: bool| -> Value {
+        let mut m = serde_json::Map::new();
+        if b {
+            m.insert("bold".into(), Value::Bool(true));
+        }
+        if i {
+            m.insert("italic".into(), Value::Bool(true));
+        }
+        if s {
+            m.insert("strike".into(), Value::Bool(true));
+        }
+        Value::Object(m)
+    };
+
+    let finish_cur = |built: &mut Vec<BuiltBlock>,
+                      cur_type: &mut Option<String>,
+                      cur_props: &mut Value,
+                      cur_inline: &mut Vec<Value>,
+                      cur_plain: &mut String,
+                      cur_mentions: &mut HashSet<String>| {
+        if let Some(bt) = cur_type.take() {
+            built.push(BuiltBlock {
+                block_type: bt,
+                props: std::mem::replace(cur_props, json!({})),
+                inline: std::mem::take(cur_inline),
+                plain: std::mem::take(cur_plain),
+                mentions: cur_mentions.drain().collect(),
+            });
+        }
+    };
+
+    for event in parser {
+        match event {
+            Event::Start(Tag::Heading { level, .. }) => {
+                let lvl = match level {
+                    HeadingLevel::H1 => 1,
+                    HeadingLevel::H2 => 2,
+                    _ => 3,
+                };
+                cur_type = Some("heading".to_string());
+                cur_props = json!({ "level": lvl });
+            }
+            Event::End(TagEnd::Heading(_)) => {
+                let st = make_styles(bold, italic, strike);
+                flush_text(&mut text_buf, &st, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+                finish_cur(&mut built, &mut cur_type, &mut cur_props, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+            }
+            Event::Start(Tag::Paragraph) => {
+                if cur_type.is_none() {
+                    cur_type = Some("paragraph".to_string());
+                    cur_props = json!({});
+                }
+            }
+            Event::End(TagEnd::Paragraph) => {
+                let st = make_styles(bold, italic, strike);
+                flush_text(&mut text_buf, &st, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+                if cur_type.as_deref() == Some("paragraph") {
+                    finish_cur(&mut built, &mut cur_type, &mut cur_props, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+                }
+            }
+            Event::Start(Tag::BlockQuote(_)) => {
+                cur_type = Some("quote".to_string());
+                cur_props = json!({});
+            }
+            Event::End(TagEnd::BlockQuote(_)) => {
+                let st = make_styles(bold, italic, strike);
+                flush_text(&mut text_buf, &st, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+                finish_cur(&mut built, &mut cur_type, &mut cur_props, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+            }
+            Event::Start(Tag::List(start_num)) => {
+                // 如果嵌套列表出现在已有列表项内部，先收尾当前父列表项，避免文本粘连
+                if cur_type.is_some() {
+                    let st = make_styles(bold, italic, strike);
+                    flush_text(&mut text_buf, &st, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+                    finish_cur(&mut built, &mut cur_type, &mut cur_props, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+                }
+                in_list_ordered.push(start_num.is_some());
+            }
+            Event::End(TagEnd::List(_)) => {
+                in_list_ordered.pop();
+            }
+            Event::Start(Tag::Item) => {
+                let ordered = in_list_ordered.last().copied().unwrap_or(false);
+                cur_type = Some(
+                    if ordered {
+                        "numberedListItem"
+                    } else {
+                        "bulletListItem"
+                    }
+                    .to_string(),
+                );
+                cur_props = json!({});
+            }
+            Event::TaskListMarker(checked) => {
+                cur_type = Some("checkListItem".to_string());
+                cur_props = json!({ "checked": checked });
+            }
+            Event::End(TagEnd::Item) => {
+                let st = make_styles(bold, italic, strike);
+                flush_text(&mut text_buf, &st, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+                finish_cur(&mut built, &mut cur_type, &mut cur_props, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+            }
+            Event::Start(Tag::CodeBlock(kind)) => {
+                let lang = match kind {
+                    CodeBlockKind::Fenced(l) => l.to_string(),
+                    CodeBlockKind::Indented => "text".to_string(),
+                };
+                in_code_block = true;
+                cur_type = Some("codeBlock".to_string());
+                cur_props = json!({ "language": if lang.is_empty() { "text" } else { &lang } });
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                in_code_block = false;
+                let code = std::mem::take(&mut text_buf);
+                let trimmed = code.trim_end_matches('\n').to_string();
+                if !trimmed.is_empty() {
+                    cur_inline.push(json!({ "type": "text", "text": trimmed, "styles": {} }));
+                    cur_plain.push_str(&trimmed);
+                }
+                finish_cur(&mut built, &mut cur_type, &mut cur_props, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+            }
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                in_image = Some((dest_url.to_string(), String::new()));
+            }
+            Event::End(TagEnd::Image) => {
+                if let Some((url, caption)) = in_image.take() {
+                    built.push(BuiltBlock {
+                        block_type: "image".to_string(),
+                        props: json!({ "url": url, "caption": caption }),
+                        inline: vec![],
+                        plain: caption,
+                        mentions: vec![],
+                    });
+                    if cur_type.as_deref() == Some("paragraph") && cur_inline.is_empty() && text_buf.is_empty() {
+                        cur_type = None;
+                    }
+                }
+            }
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                let st = make_styles(bold, italic, strike);
+                flush_text(&mut text_buf, &st, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+                in_link = Some((dest_url.to_string(), String::new()));
+            }
+            Event::End(TagEnd::Link) => {
+                if let Some((href, label)) = in_link.take() {
+                    let display = if label.is_empty() { href.clone() } else { label };
+                    cur_inline.push(json!({
+                        "type": "link",
+                        "href": href,
+                        "content": [{ "type": "text", "text": display, "styles": make_styles(bold, italic, strike) }]
+                    }));
+                    cur_plain.push_str(&display);
+                }
+            }
+            Event::Start(Tag::Strong) => {
+                let st = make_styles(bold, italic, strike);
+                flush_text(&mut text_buf, &st, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+                bold = true;
+            }
+            Event::End(TagEnd::Strong) => {
+                let st = make_styles(bold, italic, strike);
+                flush_text(&mut text_buf, &st, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+                bold = false;
+            }
+            Event::Start(Tag::Emphasis) => {
+                let st = make_styles(bold, italic, strike);
+                flush_text(&mut text_buf, &st, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+                italic = true;
+            }
+            Event::End(TagEnd::Emphasis) => {
+                let st = make_styles(bold, italic, strike);
+                flush_text(&mut text_buf, &st, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+                italic = false;
+            }
+            Event::Start(Tag::Strikethrough) => {
+                let st = make_styles(bold, italic, strike);
+                flush_text(&mut text_buf, &st, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+                strike = true;
+            }
+            Event::End(TagEnd::Strikethrough) => {
+                let st = make_styles(bold, italic, strike);
+                flush_text(&mut text_buf, &st, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+                strike = false;
+            }
+            Event::Code(code_txt) => {
+                if let Some((_, ref mut lbl)) = in_link {
+                    lbl.push_str(&code_txt);
+                } else {
+                    let st = make_styles(bold, italic, strike);
+                    flush_text(&mut text_buf, &st, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+                    cur_inline.push(json!({ "type": "text", "text": code_txt.as_ref(), "styles": { "code": true } }));
+                    cur_plain.push_str(&code_txt);
+                }
+            }
+            Event::Text(t) => {
+                if let Some((_, ref mut cap)) = in_image {
+                    cap.push_str(&t);
+                } else if let Some((_, ref mut lbl)) = in_link {
+                    lbl.push_str(&t);
+                } else {
+                    text_buf.push_str(&t);
+                }
+            }
+            Event::SoftBreak | Event::HardBreak => {
+                if !in_code_block {
+                    text_buf.push(' ');
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if built.is_empty() {
+        return Ok(vec![]);
+    }
+
+    let ranks = generate_n_keys_after(start_after_rank, built.len());
+    let mut ops = Vec::with_capacity(built.len());
+    for (item, rk) in built.into_iter().zip(ranks.into_iter()) {
+        ops.push(MutationOp::UpsertBlock {
+            id: Uuid::now_v7().to_string(),
+            parent_id: Some(parent_id.to_string()),
+            page_id: page_id.to_string(),
+            block_type: item.block_type,
+            rank: rk,
+            content: json!({ "props": item.props, "inlineContent": item.inline }),
+            plain_text: item.plain,
+            mentions: item.mentions,
+        });
+    }
+    Ok(ops)
 }

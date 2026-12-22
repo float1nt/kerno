@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { HardDrive, Moon, Sun, Trash2, X, Cpu } from 'lucide-react';
-import type { WorkspaceInfo } from '../../shared/types';
+import { Check, Copy, Cpu, HardDrive, Moon, Sun, Terminal, Trash2, X } from 'lucide-react';
+import type { CliInfo, WorkspaceInfo } from '../../shared/types';
 import { apiClient } from '../api/client';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
@@ -20,13 +20,31 @@ export function SettingsModal() {
   const showToast = useWorkspaceStore((s) => s.showToast);
 
   const [info, setInfo] = useState<WorkspaceInfo | null>(null);
+  const [cliInfo, setCliInfo] = useState<CliInfo | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [cleaning, setCleaning] = useState(false);
 
   const loadInfo = async () => {
     try {
-      setInfo(await apiClient.getWorkspaceInfo());
+      const [wsInfo, cInfo] = await Promise.all([
+        apiClient.getWorkspaceInfo(),
+        apiClient.getCliInfo(),
+      ]);
+      setInfo(wsInfo);
+      setCliInfo(cInfo);
     } catch (err) {
       console.error(err);
+    }
+  };
+
+  const copyCommand = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      showToast('已复制到剪贴板');
+      window.setTimeout(() => setCopiedKey(null), 2000);
+    } catch {
+      showToast('复制失败，请手动选中复制');
     }
   };
 
@@ -124,6 +142,34 @@ export function SettingsModal() {
               <div className="schema-hint">正在读取存储信息...</div>
             )}
           </div>
+
+          {cliInfo && (
+            <div className="settings-section">
+              <div className="settings-section-title">
+                <Terminal size={13} /> 命令行工具（CLI）与 AI Agent 接入
+              </div>
+              <p className="schema-hint" style={{ margin: 0 }}>
+                同一二进制内置无头 CLI（无 MCP 上下文税，支持 `--json` / `--stdin` 与实时联动刷新）。
+              </p>
+              <div className="cli-cmd-box">
+                <code className="cli-cmd-text">{cliInfo.install_cmd}</code>
+                <button
+                  type="button"
+                  className="subtle-btn"
+                  onClick={() => void copyCommand('install', cliInfo.install_cmd)}
+                >
+                  {copiedKey === 'install' ? <Check size={13} /> : <Copy size={13} />}
+                  {copiedKey === 'install' ? '已复制' : '复制安装'}
+                </button>
+              </div>
+              {cliInfo.is_dev_mode && (
+                <p className="schema-hint" style={{ margin: 0 }}>
+                  开发态提示：若使用 Release 版 CLI 访问当前开发库，请附加{' '}
+                  <code>KERNO_DATA_DIR="{cliInfo.data_dir}"</code>。
+                </p>
+              )}
+            </div>
+          )}
 
           <div className="settings-section">
             <div className="settings-section-title">
