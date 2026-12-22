@@ -26,6 +26,7 @@ import type {
 } from '../../../shared/types';
 import { apiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
+import { ICON_SIZE } from '../../styles/tokens';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import { ViewTabsBar } from './ViewTabsBar';
 import { FilterBuilder } from './FilterBuilder';
@@ -533,7 +534,7 @@ export function DatabaseHost({
             title={t.dbOpenFullTooltip}
             onClick={() => void selectItem(dbId, 'database')}
           >
-            <ExternalLink size={12} /> {t.dbOpenFull}
+            <ExternalLink size={ICON_SIZE.sm} /> {t.dbOpenFull}
           </button>
           {onRemoveBlock && (
             <button
@@ -545,7 +546,7 @@ export function DatabaseHost({
                 showToast(mode === 'linked' ? t.toastLinkedViewRemoved : t.toastMovedToTrash);
               }}
             >
-              {mode === 'linked' ? <X size={12} /> : <Trash2 size={12} />}
+              {mode === 'linked' ? <X size={ICON_SIZE.sm} /> : <Trash2 size={ICON_SIZE.sm} />}
               {mode === 'linked' ? t.dbRemoveLinked : t.dbDeleteInline}
             </button>
           )}
@@ -593,7 +594,7 @@ export function DatabaseHost({
                 showToast(t.toastMovedToTrash);
               }}
             >
-              <Trash2 size={13} /> {t.dbDeleteInline}
+              <Trash2 size={ICON_SIZE.sm} /> {t.dbDeleteInline}
             </button>
           </div>
         </div>
@@ -649,7 +650,7 @@ export function DatabaseHost({
                 className={`subtle-btn ${filterOpen || filterRuleCount > 0 ? 'btn-active' : ''}`}
                 onClick={() => setFilterOpen((v) => !v)}
               >
-                <Filter size={13} /> {t.dbFilter}
+                <Filter size={ICON_SIZE.sm} /> {t.dbFilter}
                 {filterRuleCount > 0 ? ` (${filterRuleCount})` : ''}
               </button>
 
@@ -671,7 +672,7 @@ export function DatabaseHost({
                 onClick={() => void handleUndo()}
                 title={t.dbUndoTooltip}
               >
-                <Undo2 size={13} /> {t.dbUndo(undoStack.length)}
+                <Undo2 size={ICON_SIZE.sm} /> {t.dbUndo(undoStack.length)}
               </button>
 
               <button
@@ -679,11 +680,11 @@ export function DatabaseHost({
                 className="subtle-btn"
                 onClick={() => setSchemaModal({ open: true, editing: null })}
               >
-                <Plus size={13} /> {t.dbAddCol}
+                <Plus size={ICON_SIZE.sm} /> {t.dbAddCol}
               </button>
 
               <button type="button" className="primary-btn" onClick={() => void handleAddRow()}>
-                <Plus size={13} /> {t.dbNewRow}
+                <Plus size={ICON_SIZE.sm} /> {t.dbNewRow}
               </button>
             </div>
           </div>

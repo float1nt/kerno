@@ -12,6 +12,7 @@ import {
 import type { ExternalChangePayload } from '../shared/types';
 import { isTauriRuntime } from './api/client';
 import { useI18n } from './i18n';
+import { ICON_SIZE } from './styles/tokens';
 import { useWorkspaceStore } from './store/workspaceStore';
 import { Sidebar } from './components/Sidebar';
 import { SearchModal } from './components/SearchModal';
@@ -146,7 +147,7 @@ export function App() {
                   title={tocOpen ? t.tocHide : t.tocShow}
                   onClick={toggleToc}
                 >
-                  <ListTree size={15} />
+                  <ListTree size={ICON_SIZE.md} />
                 </button>
               )}
               <button
@@ -155,7 +156,7 @@ export function App() {
                 title={fullWidth ? t.widthStandard : t.widthFull}
                 onClick={toggleFullWidth}
               >
-                {fullWidth ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                {fullWidth ? <Minimize2 size={ICON_SIZE.md} /> : <Maximize2 size={ICON_SIZE.md} />}
               </button>
               <button
                 type="button"
@@ -163,7 +164,7 @@ export function App() {
                 title={theme === 'dark' ? t.themeLight : t.themeDark}
                 onClick={toggleTheme}
               >
-                {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
+                {theme === 'dark' ? <Sun size={ICON_SIZE.md} /> : <Moon size={ICON_SIZE.md} />}
               </button>
             </div>
           </div>

@@ -1,15 +1,4 @@
-:root {
-  --bg: #ffffff;
-  --bg-sidebar: #f7f7f5;
-  --bg-hover: rgba(55, 53, 47, 0.06);
-  --bg-active: rgba(55, 53, 47, 0.1);
-  --border: #e9e9e7;
-  --text: #37352f;
-  --text-muted: #787774;
-  --accent: #2383e2;
-  --danger: #e03e3e;
-  --radius: 6px;
-}
+@import './styles/tokens.css';
 
 * {
   box-sizing: border-box;
@@ -23,7 +12,7 @@ body,
   height: 100%;
   background: var(--bg);
   color: var(--text);
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif;
+  font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
 }
 
@@ -443,7 +432,9 @@ body,
   width: 100%;
   border: none;
   outline: none;
-  font-size: 34px;
+  font-size: 32px;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
   font-weight: 700;
   color: var(--text);
   background: transparent;
@@ -465,14 +456,26 @@ body,
 .subtle-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 10px;
-  border-radius: var(--radius);
+  justify-content: center;
+  gap: var(--space-1-5);
+  height: var(--control-height-sm);
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border);
-  background: #fff;
+  background: var(--bg-elevated);
   color: var(--text);
-  font-size: 12.5px;
+  font-size: var(--text-sm);
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
+}
+.subtle-btn svg,
+.primary-btn svg,
+.danger-btn svg {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+  flex-shrink: 0;
 }
 .subtle-btn:hover:not(:disabled) {
   background: var(--bg-hover);
@@ -485,14 +488,19 @@ body,
 .primary-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 12px;
-  border-radius: var(--radius);
+  justify-content: center;
+  gap: var(--space-1-5);
+  height: var(--control-height-sm);
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
   border: none;
   background: var(--accent);
   color: #fff;
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
 }
 .primary-btn:hover {
@@ -501,6 +509,63 @@ body,
 
 .editor-surface {
   margin-left: -46px; /* 对齐 BlockNote 左侧块手柄与标题左边缘 */
+}
+
+/* 协调 Notion 风格排版字号比例（覆盖 BlockNote 默认过大的 3em/2em 标题） */
+.editor-surface .bn-default-styles {
+  font-size: 15px;
+  line-height: 1.65;
+}
+.editor-surface .bn-block-outer {
+  line-height: 1.65;
+}
+.editor-surface [data-content-type='heading'] {
+  --level: 1.62em;
+  margin-top: 16px;
+  margin-bottom: 2px;
+  line-height: 1.35;
+  letter-spacing: -0.015em;
+}
+.editor-surface [data-content-type='heading'][data-level='2'] {
+  --level: 1.32em;
+  margin-top: 14px;
+  margin-bottom: 2px;
+  line-height: 1.38;
+}
+.editor-surface [data-content-type='heading'][data-level='3'] {
+  --level: 1.12em;
+  margin-top: 10px;
+  margin-bottom: 1px;
+  line-height: 1.42;
+}
+.editor-surface [data-prev-level='1'] {
+  --prev-level: 1.62em;
+}
+.editor-surface [data-prev-level='2'] {
+  --prev-level: 1.32em;
+}
+.editor-surface [data-prev-level='3'] {
+  --prev-level: 1.12em;
+}
+.editor-surface .bn-side-menu[data-block-type='heading'][data-level='1'] {
+  height: 44px;
+}
+.editor-surface .bn-side-menu[data-block-type='heading'][data-level='2'] {
+  height: 36px;
+}
+.editor-surface .bn-side-menu[data-block-type='heading'][data-level='3'] {
+  height: 31px;
+}
+.editor-surface .bn-block-content[data-content-type='codeBlock'] > pre {
+  font-size: 13.5px;
+  line-height: 1.6;
+  padding: 16px 18px;
+}
+.editor-surface .bn-inline-content code {
+  font-size: 0.88em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-hover);
 }
 
 /* Custom Blocks */
@@ -588,7 +653,11 @@ body,
 .db-title-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-3);
+}
+.db-title-row .page-title-input {
+  flex: 1;
+  min-width: 0;
 }
 .db-toolbar {
   display: flex;
@@ -1873,9 +1942,11 @@ tr:hover .open-row-btn {
   color-scheme: dark;
   --bg: #191919;
   --bg-sidebar: #202020;
+  --bg-elevated: #252525;
   --bg-hover: rgba(255, 255, 255, 0.06);
   --bg-active: rgba(255, 255, 255, 0.12);
   --border: #2f2f2f;
+  --border-strong: #404040;
   --text: #e6e6e3;
   --text-muted: #9b9a97;
   --accent: #529cca;
@@ -2162,8 +2233,48 @@ tr:hover .open-row-btn {
   padding: 6px 14px;
   border-left: 3px solid var(--accent);
   background: var(--bg-hover);
-  border-radius: 0 6px 6px 0;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   color: var(--text);
-  font-size: 14.5px;
+  font-size: var(--text-body);
   line-height: 1.65;
+}
+
+/* 统一全站图标按钮与视图标签尺寸 Token */
+.topbar-icon-btn,
+.brand-settings-btn {
+  width: var(--control-height-sm);
+  height: var(--control-height-sm);
+}
+.topbar-icon-btn svg,
+.brand-settings-btn svg {
+  width: var(--icon-md);
+  height: var(--icon-md);
+}
+.sidebar-create-btns button,
+.nav-actions button {
+  width: var(--control-height-xs);
+  height: var(--control-height-xs);
+  padding: 0;
+}
+.sidebar-create-btns button svg,
+.sidebar-footer-btn svg,
+.view-tab svg,
+.view-add-btn svg,
+.view-add-menu button svg {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+  flex-shrink: 0;
+}
+.view-tab,
+.view-add-btn {
+  height: var(--control-height-sm);
+  white-space: nowrap;
+}
+.nav-actions button svg,
+.view-tab-del svg,
+.th-edit-btn svg,
+.board-card-actions button svg {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
+  flex-shrink: 0;
 }

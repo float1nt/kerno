@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Calendar, Columns3, Plus, Table2, Trash2 } from 'lucide-react';
 import type { DatabaseView, ViewType } from '../../../shared/types';
 import { useI18n } from '../../i18n';
+import { ICON_SIZE } from '../../styles/tokens';
 
 interface ViewTabsBarProps {
   views: DatabaseView[];
@@ -13,9 +14,9 @@ interface ViewTabsBarProps {
 }
 
 function ViewIcon({ type }: { type: ViewType }) {
-  if (type === 'board') return <Columns3 size={13} />;
-  if (type === 'calendar') return <Calendar size={13} />;
-  return <Table2 size={13} />;
+  if (type === 'board') return <Columns3 size={ICON_SIZE.sm} />;
+  if (type === 'calendar') return <Calendar size={ICON_SIZE.sm} />;
+  return <Table2 size={ICON_SIZE.sm} />;
 }
 
 export function ViewTabsBar({
@@ -78,7 +79,7 @@ export function ViewTabsBar({
                   void onDelete(v.id);
                 }}
               >
-                <Trash2 size={11} />
+                <Trash2 size={ICON_SIZE.xs} />
               </button>
             )}
           </div>
@@ -92,7 +93,7 @@ export function ViewTabsBar({
           title={t.viewAddTooltip}
           onClick={() => setAddMenuOpen((v) => !v)}
         >
-          <Plus size={13} /> {t.viewAddBtn}
+          <Plus size={ICON_SIZE.sm} /> {t.viewAddBtn}
         </button>
 
         {addMenuOpen && (
@@ -104,7 +105,7 @@ export function ViewTabsBar({
                 void onCreate('table');
               }}
             >
-              <Table2 size={14} /> {t.viewTypeTable}
+              <Table2 size={ICON_SIZE.sm} /> {t.viewTypeTable}
             </button>
             <button
               type="button"
@@ -113,7 +114,7 @@ export function ViewTabsBar({
                 void onCreate('board');
               }}
             >
-              <Columns3 size={14} /> {t.viewTypeBoard}
+              <Columns3 size={ICON_SIZE.sm} /> {t.viewTypeBoard}
             </button>
             <button
               type="button"
@@ -122,7 +123,7 @@ export function ViewTabsBar({
                 void onCreate('calendar');
               }}
             >
-              <Calendar size={14} /> {t.viewTypeCalendar}
+              <Calendar size={ICON_SIZE.sm} /> {t.viewTypeCalendar}
             </button>
           </div>
         )}
