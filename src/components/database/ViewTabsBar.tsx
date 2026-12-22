@@ -91,9 +91,10 @@ export function ViewTabsBar({
           type="button"
           className="view-add-btn"
           title={t.viewAddTooltip}
+          aria-label={t.viewAddBtn}
           onClick={() => setAddMenuOpen((v) => !v)}
         >
-          <Plus size={ICON_SIZE.sm} /> {t.viewAddBtn}
+          <Plus size={ICON_SIZE.sm} />
         </button>
 
         {addMenuOpen && (

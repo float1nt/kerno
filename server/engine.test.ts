@@ -348,3 +348,102 @@ test('relation links hydrate, support undoTx, and loadPage returns parent_db for
   assert.equal(bundle.parent_db?.title, '任务库');
   ws.close();
 });
+
+test('upsert_property_def migrates existing values atomically across column type changes', () => {
+  const ws = openWorkspace(':memory:', false);
+  const dbId = uuidv7();
+  const dbRef = uuidv7();
+  const rowA = uuidv7();
+  const rowB = uuidv7();
+  const ref1 = uuidv7();
+  const [r1, r2, r3] = generateNKeysBetween(null, null, 3);
+
+  ws.mutation.applyOps([
+    { op: 'upsert_block', id: dbId, parent_id: null, page_id: dbId, type: 'database', rank: r1, content: { title: '路线图' }, plain_text: '路线图', mentions: [] },
+    { op: 'upsert_block', id: dbRef, parent_id: null, page_id: dbRef, type: 'database', rank: r2, content: { title: '关联库' }, plain_text: '关联库', mentions: [] },
+    { op: 'upsert_block', id: rowA, parent_id: dbId, page_id: dbId, type: 'page', rank: r1, content: { title: '任务A' }, plain_text: '任务A', mentions: [] },
+    { op: 'upsert_block', id: rowB, parent_id: dbId, page_id: dbId, type: 'page', rank: r2, content: { title: '任务B' }, plain_text: '任务B', mentions: [] },
+    { op: 'upsert_block', id: ref1, parent_id: dbRef, page_id: dbRef, type: 'page', rank: r1, content: { title: '核心模块' }, plain_text: '核心模块', mentions: [] },
+    { op: 'upsert_property_def', id: 'p_prio', db_id: dbId, name: '优先级', prop_type: 'number', config: {}, rank: r1 },
+    { op: 'upsert_property_def', id: 'p_rel', db_id: dbId, name: '关联', prop_type: 'relation', config: { target_db_id: dbRef }, rank: r2 },
+    { op: 'set_property_value', block_id: rowA, db_id: dbId, prop_id: 'p_prio', value: { kind: 'number', val: 1 } },
+    { op: 'set_property_value', block_id: rowB, db_id: dbId, prop_id: 'p_prio', value: { kind: 'number', val: 2 } },
+    { op: 'set_relation_links', source_id: rowA, prop_id: 'p_rel', targets: [{ target_id: ref1, rank: r1 }] },
+  ]);
+
+  // 1. number -> select：自动生成选项 "1" / "2"，值无损迁移到 val_text
+  ws.mutation.applyOps([
+    { op: 'upsert_property_def', id: 'p_prio', db_id: dbId, name: '优先级', prop_type: 'select', config: { options: [] }, rank: r1 },
+  ]);
+  const q1 = ws.query.queryDatabaseView({ db_id: dbId, sorts: [], limit: 20, offset: 0 });
+  const prioDef1 = q1.property_defs.find((p) => p.id === 'p_prio')!;
+  assert.equal(prioDef1.prop_type, 'select');
+  assert.equal(prioDef1.config.options?.length, 2);
+  const opt1 = prioDef1.config.options!.find((o) => o.label === '1')!;
+  const opt2 = prioDef1.config.options!.find((o) => o.label === '2')!;
+  assert.equal(q1.rows.find((r) => r.block.id === rowA)!.properties['p_prio'].text, opt1.id);
+  assert.equal(q1.rows.find((r) => r.block.id === rowA)!.properties['p_prio'].num, null);
+  assert.equal(q1.rows.find((r) => r.block.id === rowB)!.properties['p_prio'].text, opt2.id);
+
+  // 2. select -> multi_select -> select：保留选项 ID
+  ws.mutation.applyOps([
+    { op: 'upsert_property_def', id: 'p_prio', db_id: dbId, name: '优先级', prop_type: 'multi_select', config: prioDef1.config, rank: r1 },
+  ]);
+  const q2 = ws.query.queryDatabaseView({ db_id: dbId, sorts: [], limit: 20, offset: 0 });
+  assert.deepEqual(q2.rows.find((r) => r.block.id === rowA)!.properties['p_prio'].multi, [opt1.id]);
+
+  ws.mutation.applyOps([
+    { op: 'upsert_property_def', id: 'p_prio', db_id: dbId, name: '优先级', prop_type: 'select', config: prioDef1.config, rank: r1 },
+  ]);
+  const q3 = ws.query.queryDatabaseView({ db_id: dbId, sorts: [], limit: 20, offset: 0 });
+  assert.equal(q3.rows.find((r) => r.block.id === rowA)!.properties['p_prio'].text, opt1.id);
+
+  // 3. select -> text -> number（含非法数字清空）
+  ws.mutation.applyOps([
+    { op: 'upsert_property_def', id: 'p_prio', db_id: dbId, name: '优先级', prop_type: 'text', config: {}, rank: r1 },
+  ]);
+  const q4 = ws.query.queryDatabaseView({ db_id: dbId, sorts: [], limit: 20, offset: 0 });
+  assert.equal(q4.rows.find((r) => r.block.id === rowA)!.properties['p_prio'].text, '1');
+
+  ws.mutation.applyOps([
+    { op: 'set_property_value', block_id: rowB, db_id: dbId, prop_id: 'p_prio', value: { kind: 'text', val: '不是数字' } },
+    { op: 'upsert_property_def', id: 'p_prio', db_id: dbId, name: '优先级', prop_type: 'number', config: {}, rank: r1 },
+  ]);
+  const q5 = ws.query.queryDatabaseView({ db_id: dbId, sorts: [], limit: 20, offset: 0 });
+  assert.equal(q5.rows.find((r) => r.block.id === rowA)!.properties['p_prio'].num, 1);
+  assert.equal(q5.rows.find((r) => r.block.id === rowB)!.properties['p_prio'], undefined);
+
+  // 4. number -> checkbox -> number
+  ws.mutation.applyOps([
+    { op: 'upsert_property_def', id: 'p_prio', db_id: dbId, name: '优先级', prop_type: 'checkbox', config: {}, rank: r1 },
+  ]);
+  const q6 = ws.query.queryDatabaseView({ db_id: dbId, sorts: [], limit: 20, offset: 0 });
+  assert.equal(q6.rows.find((r) => r.block.id === rowA)!.properties['p_prio'].num, 1);
+
+  // 5. text -> date -> text
+  ws.mutation.applyOps([
+    { op: 'upsert_property_def', id: 'p_date', db_id: dbId, name: '日期', prop_type: 'text', config: {}, rank: r3 },
+    { op: 'set_property_value', block_id: rowA, db_id: dbId, prop_id: 'p_date', value: { kind: 'text', val: '2026-12-22' } },
+    { op: 'upsert_property_def', id: 'p_date', db_id: dbId, name: '日期', prop_type: 'date', config: {}, rank: r3 },
+  ]);
+  const q7 = ws.query.queryDatabaseView({ db_id: dbId, sorts: [], limit: 20, offset: 0 });
+  assert.equal(q7.rows.find((r) => r.block.id === rowA)!.properties['p_date'].num, Date.UTC(2026, 11, 22));
+  ws.mutation.applyOps([
+    { op: 'upsert_property_def', id: 'p_date', db_id: dbId, name: '日期', prop_type: 'text', config: {}, rank: r3 },
+  ]);
+  const q8 = ws.query.queryDatabaseView({ db_id: dbId, sorts: [], limit: 20, offset: 0 });
+  assert.equal(q8.rows.find((r) => r.block.id === rowA)!.properties['p_date'].text, '2026-12-22');
+
+  // 6. relation -> text：保留关联标题并清理 block_links
+  ws.mutation.applyOps([
+    { op: 'upsert_property_def', id: 'p_rel', db_id: dbId, name: '关联', prop_type: 'text', config: {}, rank: r2 },
+  ]);
+  const q9 = ws.query.queryDatabaseView({ db_id: dbId, sorts: [], limit: 20, offset: 0 });
+  assert.equal(q9.rows.find((r) => r.block.id === rowA)!.properties['p_rel'].text, '核心模块');
+  const leftoverLinks = ws.db
+    .prepare("SELECT COUNT(*) AS cnt FROM block_links WHERE link_type = 'relation' AND prop_id = 'p_rel'")
+    .get() as { cnt: number };
+  assert.equal(leftoverLinks.cnt, 0);
+
+  ws.close();
+});

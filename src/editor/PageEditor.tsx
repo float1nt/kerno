@@ -135,6 +135,53 @@ function InnerBlockNoteEditor({
     resolveFileUrl: async (url: string) => resolveAssetUrl(url),
   });
 
+  // 修复 BlockNote 0.24 在 Safari / macOS WKWebView 下的块拖拽 Bug：
+  // WebKit 在 dragstart 阶段调用 dataTransfer.getData('blocknote/html') 恒返回空串，
+  // 导致 BlockNote 的 document dragstart 监听器提前退出、pmView.dragging 始终为 null，
+  // 进而使 ProseMirror 把拖拽落点退化成外部 text/html 粘贴（产生空标题壳与错误嵌套）。
+  // 必须在 BlockNoteView 首次渲染前同步包装 sideMenu.blockDragStart，确保 SideMenuController 拿到补丁函数。
+  useMemo(() => {
+    const sideMenu = editor.sideMenu as unknown as {
+      blockDragStart: (event: { dataTransfer: DataTransfer | null; clientY: number }, block: unknown) => void;
+      blockDragEnd: () => void;
+      __wkwebviewDragPatched?: boolean;
+    };
+    if (sideMenu.__wkwebviewDragPatched) return;
+    sideMenu.__wkwebviewDragPatched = true;
+
+    const origStart = sideMenu.blockDragStart;
+    const origEnd = sideMenu.blockDragEnd;
+
+    sideMenu.blockDragStart = (event, block) => {
+      const pmView = editor.prosemirrorView;
+      if (pmView?.dragging) {
+        pmView.dragging = null;
+      }
+      origStart(event, block);
+      const view = editor.prosemirrorView;
+      if (!view) return;
+      const slice = view.state.selection.content();
+      // 在当前 dragstart 冒泡至 document 之后立刻执行微任务：
+      // - Chromium 下 BlockNote 原生监听器已写入 view.dragging，此处自动跳过；
+      // - Safari / WKWebView 下 view.dragging 仍为 null，补写完整的 blockContainer Slice 与 move: true。
+      queueMicrotask(() => {
+        if (!view.dragging && slice.content.childCount > 0) {
+          view.dragging = { slice, move: true };
+        }
+      });
+    };
+
+    sideMenu.blockDragEnd = () => {
+      origEnd();
+      const view = editor.prosemirrorView;
+      if (view) {
+        window.setTimeout(() => {
+          view.dragging = null;
+        }, 0);
+      }
+    };
+  }, [editor]);
+
   const refreshHeadings = useCallback(() => {
     const out: Array<{ id: string; level: number; text: string }> = [];
     const walk = (blocks: EditorBlockLike[]) => {
@@ -460,7 +507,7 @@ function InnerBlockNoteEditor({
           <div className="parent-db-banner">
             <button
               type="button"
-              className="subtle-btn"
+              className="ghost-btn"
               onClick={() => void selectItem(parentDb.id, 'database')}
             >
               <ArrowLeft size={13} /> {t.backToDb(parentDb.icon, parentDb.title)}
@@ -514,7 +561,7 @@ function InnerBlockNoteEditor({
             <span>{t.editorHint}</span>
             <button
               type="button"
-              className="subtle-btn"
+              className="ghost-btn"
               onClick={() => void insertSubPageAtCursor(false)}
             >
               <FilePlus2 size={14} /> {t.insertSubPage}

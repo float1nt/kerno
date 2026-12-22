@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUpDown,
   ChevronDown,
   ChevronRight,
   ExternalLink,
@@ -530,7 +531,7 @@ export function DatabaseHost({
           />
           <button
             type="button"
-            className="subtle-btn"
+            className="ghost-btn"
             title={t.dbOpenFullTooltip}
             onClick={() => void selectItem(dbId, 'database')}
           >
@@ -539,7 +540,7 @@ export function DatabaseHost({
           {onRemoveBlock && (
             <button
               type="button"
-              className="subtle-btn danger-text-btn"
+              className="ghost-btn danger-text-btn"
               title={mode === 'linked' ? t.dbRemoveLinkedTooltip : t.dbDeleteInlineTooltip}
               onClick={() => {
                 onRemoveBlock();
@@ -587,7 +588,7 @@ export function DatabaseHost({
             />
             <button
               type="button"
-              className="subtle-btn danger-text-btn"
+              className="ghost-btn danger-text-btn"
               title={t.dbDeleteInlineTooltip}
               onClick={() => {
                 void deleteItem(dbId);
@@ -647,44 +648,53 @@ export function DatabaseHost({
 
               <button
                 type="button"
-                className={`subtle-btn ${filterOpen || filterRuleCount > 0 ? 'btn-active' : ''}`}
+                className={`ghost-btn ${filterOpen || filterRuleCount > 0 ? 'is-active' : ''}`}
                 onClick={() => setFilterOpen((v) => !v)}
               >
-                <Filter size={ICON_SIZE.sm} /> {t.dbFilter}
-                {filterRuleCount > 0 ? ` (${filterRuleCount})` : ''}
+                <Filter size={ICON_SIZE.sm} />
+                <span>{t.dbFilter}</span>
+                {filterRuleCount > 0 && <span className="btn-count-badge">{filterRuleCount}</span>}
               </button>
 
               {activeSorts.length > 0 && (
                 <button
                   type="button"
-                  className="subtle-btn btn-active"
+                  className="ghost-btn is-active"
                   title={t.dbClearSortTooltip}
                   onClick={() => updateActiveViewConfig({ sorts: [] })}
                 >
-                  {t.dbClearSort}
+                  <ArrowUpDown size={ICON_SIZE.sm} />
+                  <span>{t.dbClearSort}</span>
+                  <X size={ICON_SIZE.xs} className="btn-clear-x" />
                 </button>
               )}
 
               <button
                 type="button"
-                className="subtle-btn"
+                className={`ghost-btn icon-btn ${undoStack.length === 0 ? 'square' : ''}`}
                 disabled={undoStack.length === 0}
                 onClick={() => void handleUndo()}
-                title={t.dbUndoTooltip}
+                title={`${t.dbUndo(undoStack.length)} · ${t.dbUndoTooltip}`}
+                aria-label={t.dbUndo(undoStack.length)}
               >
-                <Undo2 size={ICON_SIZE.sm} /> {t.dbUndo(undoStack.length)}
+                <Undo2 size={ICON_SIZE.sm} />
+                {undoStack.length > 0 && <span className="btn-count-badge">{undoStack.length}</span>}
               </button>
 
               <button
                 type="button"
-                className="subtle-btn"
+                className="ghost-btn"
                 onClick={() => setSchemaModal({ open: true, editing: null })}
               >
-                <Plus size={ICON_SIZE.sm} /> {t.dbAddCol}
+                <Plus size={ICON_SIZE.sm} />
+                <span>{t.dbAddCol}</span>
               </button>
 
+              <span className="toolbar-divider" aria-hidden="true" />
+
               <button type="button" className="primary-btn" onClick={() => void handleAddRow()}>
-                <Plus size={ICON_SIZE.sm} /> {t.dbNewRow}
+                <Plus size={ICON_SIZE.sm} />
+                <span>{t.dbNewRow}</span>
               </button>
             </div>
           </div>

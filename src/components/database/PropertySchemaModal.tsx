@@ -57,12 +57,15 @@ export function PropertySchemaModal({
 
   const [name, setName] = useState(editingProp?.name ?? '');
   const [propType, setPropType] = useState<PropType>(editingProp?.prop_type ?? 'text');
-  const [options, setOptions] = useState<SelectOption[]>(
-    editingProp?.config.options ?? [
+  const [options, setOptions] = useState<SelectOption[]>(() => {
+    if (editingProp) {
+      return editingProp.config.options ?? [];
+    }
+    return [
       { id: `opt_${uuidv7().slice(-8)}`, label: t.schemaDefaultOpt1, color: OPTION_PALETTE[1] },
       { id: `opt_${uuidv7().slice(-8)}`, label: t.schemaDefaultOpt2, color: OPTION_PALETTE[2] },
-    ],
-  );
+    ];
+  });
   const [newOptLabel, setNewOptLabel] = useState('');
   const [targetDbId, setTargetDbId] = useState<string>(
     editingProp?.config.target_db_id ?? databases.find((d) => d.id !== dbId)?.id ?? databases[0]?.id ?? '',
@@ -141,7 +144,6 @@ export function PropertySchemaModal({
             <span>{t.schemaDataType}</span>
             <select
               value={propType}
-              disabled={Boolean(editingProp)}
               onChange={(e) => setPropType(e.target.value as PropType)}
             >
               {PROP_TYPE_KEYS.map((key) => (
@@ -150,7 +152,9 @@ export function PropertySchemaModal({
                 </option>
               ))}
             </select>
-            {editingProp && <small className="schema-hint">{t.schemaTypeLocked}</small>}
+            {editingProp && propType !== editingProp.prop_type && (
+              <small className="schema-hint schema-hint-warn">{t.schemaTypeConvertHint}</small>
+            )}
           </label>
 
           {needsOptions && (

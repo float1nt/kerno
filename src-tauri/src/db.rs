@@ -754,4 +754,311 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn property_type_change_migrates_values_atomically() {
+        let (state, dir) = make_temp_state(false);
+        {
+            let mut conn = state.write_conn.lock().unwrap();
+            let mut clk = state.clock.lock().unwrap();
+            let db_id = Uuid::now_v7().to_string();
+            let db_ref = Uuid::now_v7().to_string();
+            let row_a = Uuid::now_v7().to_string();
+            let row_b = Uuid::now_v7().to_string();
+            let ref_1 = Uuid::now_v7().to_string();
+            let ranks = generate_n_keys_after(None, 3);
+
+            apply_ops(
+                &mut conn,
+                &mut clk,
+                &[
+                    MutationOp::UpsertBlock {
+                        id: db_id.clone(),
+                        parent_id: None,
+                        page_id: db_id.clone(),
+                        block_type: "database".into(),
+                        rank: ranks[0].clone(),
+                        content: json!({ "title": "路线图" }),
+                        plain_text: "路线图".into(),
+                        mentions: vec![],
+                    },
+                    MutationOp::UpsertBlock {
+                        id: db_ref.clone(),
+                        parent_id: None,
+                        page_id: db_ref.clone(),
+                        block_type: "database".into(),
+                        rank: ranks[1].clone(),
+                        content: json!({ "title": "关联库" }),
+                        plain_text: "关联库".into(),
+                        mentions: vec![],
+                    },
+                    MutationOp::UpsertBlock {
+                        id: row_a.clone(),
+                        parent_id: Some(db_id.clone()),
+                        page_id: db_id.clone(),
+                        block_type: "page".into(),
+                        rank: ranks[0].clone(),
+                        content: json!({ "title": "任务A" }),
+                        plain_text: "任务A".into(),
+                        mentions: vec![],
+                    },
+                    MutationOp::UpsertBlock {
+                        id: row_b.clone(),
+                        parent_id: Some(db_id.clone()),
+                        page_id: db_id.clone(),
+                        block_type: "page".into(),
+                        rank: ranks[1].clone(),
+                        content: json!({ "title": "任务B" }),
+                        plain_text: "任务B".into(),
+                        mentions: vec![],
+                    },
+                    MutationOp::UpsertBlock {
+                        id: ref_1.clone(),
+                        parent_id: Some(db_ref.clone()),
+                        page_id: db_ref.clone(),
+                        block_type: "page".into(),
+                        rank: ranks[0].clone(),
+                        content: json!({ "title": "核心模块" }),
+                        plain_text: "核心模块".into(),
+                        mentions: vec![],
+                    },
+                    MutationOp::UpsertPropertyDef {
+                        id: "p_prio".into(),
+                        db_id: db_id.clone(),
+                        name: "优先级".into(),
+                        prop_type: "number".into(),
+                        config: json!({}),
+                        rank: ranks[0].clone(),
+                    },
+                    MutationOp::UpsertPropertyDef {
+                        id: "p_rel".into(),
+                        db_id: db_id.clone(),
+                        name: "关联".into(),
+                        prop_type: "relation".into(),
+                        config: json!({ "target_db_id": db_ref }),
+                        rank: ranks[1].clone(),
+                    },
+                    MutationOp::SetPropertyValue {
+                        block_id: row_a.clone(),
+                        db_id: db_id.clone(),
+                        prop_id: "p_prio".into(),
+                        value: PropertyValueInput::Number(1.0),
+                    },
+                    MutationOp::SetPropertyValue {
+                        block_id: row_b.clone(),
+                        db_id: db_id.clone(),
+                        prop_id: "p_prio".into(),
+                        value: PropertyValueInput::Number(2.0),
+                    },
+                    MutationOp::SetRelationLinks {
+                        source_id: row_a.clone(),
+                        prop_id: "p_rel".into(),
+                        targets: vec![RelationTargetInput {
+                            target_id: ref_1.clone(),
+                            rank: ranks[0].clone(),
+                        }],
+                    },
+                ],
+                false,
+            )
+            .unwrap();
+
+            // 1. number -> select：自动生成 "1" / "2" 选项并迁移到 val_text
+            apply_ops(
+                &mut conn,
+                &mut clk,
+                &[MutationOp::UpsertPropertyDef {
+                    id: "p_prio".into(),
+                    db_id: db_id.clone(),
+                    name: "优先级".into(),
+                    prop_type: "select".into(),
+                    config: json!({ "options": [] }),
+                    rank: ranks[0].clone(),
+                }],
+                false,
+            )
+            .unwrap();
+
+            let q1 = execute_two_stage_view_query(
+                &conn,
+                &ViewQuerySpec {
+                    db_id: db_id.clone(),
+                    filter: None,
+                    sorts: vec![],
+                    limit: 20,
+                    offset: 0,
+                },
+            )
+            .unwrap();
+            let p_def = q1.property_defs.iter().find(|p| p.id == "p_prio").unwrap();
+            assert_eq!(p_def.prop_type, "select");
+            let opts = p_def.config["options"].as_array().unwrap();
+            assert_eq!(opts.len(), 2);
+            let opt1_id = opts
+                .iter()
+                .find(|o| o["label"] == "1")
+                .unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let row_a_cell = q1
+                .rows
+                .iter()
+                .find(|r| r.block.id == row_a)
+                .unwrap()
+                .properties
+                .get("p_prio")
+                .unwrap();
+            assert_eq!(row_a_cell.text.as_deref(), Some(opt1_id.as_str()));
+            assert_eq!(row_a_cell.num, None);
+
+            // 2. select -> multi_select -> text -> number（非法数字清空）
+            apply_ops(
+                &mut conn,
+                &mut clk,
+                &[MutationOp::UpsertPropertyDef {
+                    id: "p_prio".into(),
+                    db_id: db_id.clone(),
+                    name: "优先级".into(),
+                    prop_type: "multi_select".into(),
+                    config: p_def.config.clone(),
+                    rank: ranks[0].clone(),
+                }],
+                false,
+            )
+            .unwrap();
+            let q2 = execute_two_stage_view_query(
+                &conn,
+                &ViewQuerySpec {
+                    db_id: db_id.clone(),
+                    filter: None,
+                    sorts: vec![],
+                    limit: 20,
+                    offset: 0,
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                q2.rows
+                    .iter()
+                    .find(|r| r.block.id == row_a)
+                    .unwrap()
+                    .properties
+                    .get("p_prio")
+                    .unwrap()
+                    .multi,
+                vec![opt1_id.clone()]
+            );
+
+            apply_ops(
+                &mut conn,
+                &mut clk,
+                &[
+                    MutationOp::UpsertPropertyDef {
+                        id: "p_prio".into(),
+                        db_id: db_id.clone(),
+                        name: "优先级".into(),
+                        prop_type: "text".into(),
+                        config: json!({}),
+                        rank: ranks[0].clone(),
+                    },
+                    MutationOp::SetPropertyValue {
+                        block_id: row_b.clone(),
+                        db_id: db_id.clone(),
+                        prop_id: "p_prio".into(),
+                        value: PropertyValueInput::Text("非数字".into()),
+                    },
+                    MutationOp::UpsertPropertyDef {
+                        id: "p_prio".into(),
+                        db_id: db_id.clone(),
+                        name: "优先级".into(),
+                        prop_type: "number".into(),
+                        config: json!({}),
+                        rank: ranks[0].clone(),
+                    },
+                ],
+                false,
+            )
+            .unwrap();
+            let q3 = execute_two_stage_view_query(
+                &conn,
+                &ViewQuerySpec {
+                    db_id: db_id.clone(),
+                    filter: None,
+                    sorts: vec![],
+                    limit: 20,
+                    offset: 0,
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                q3.rows
+                    .iter()
+                    .find(|r| r.block.id == row_a)
+                    .unwrap()
+                    .properties
+                    .get("p_prio")
+                    .unwrap()
+                    .num,
+                Some(1.0)
+            );
+            assert!(
+                !q3.rows
+                    .iter()
+                    .find(|r| r.block.id == row_b)
+                    .unwrap()
+                    .properties
+                    .contains_key("p_prio")
+            );
+
+            // 3. relation -> text：保留关联标题并清空 block_links
+            apply_ops(
+                &mut conn,
+                &mut clk,
+                &[MutationOp::UpsertPropertyDef {
+                    id: "p_rel".into(),
+                    db_id: db_id.clone(),
+                    name: "关联".into(),
+                    prop_type: "text".into(),
+                    config: json!({}),
+                    rank: ranks[1].clone(),
+                }],
+                false,
+            )
+            .unwrap();
+            let q4 = execute_two_stage_view_query(
+                &conn,
+                &ViewQuerySpec {
+                    db_id: db_id.clone(),
+                    filter: None,
+                    sorts: vec![],
+                    limit: 20,
+                    offset: 0,
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                q4.rows
+                    .iter()
+                    .find(|r| r.block.id == row_a)
+                    .unwrap()
+                    .properties
+                    .get("p_rel")
+                    .unwrap()
+                    .text
+                    .as_deref(),
+                Some("核心模块")
+            );
+            let leftover: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM block_links WHERE link_type = 'relation' AND prop_id = 'p_rel'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(leftover, 0);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

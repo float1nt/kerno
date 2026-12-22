@@ -1,9 +1,7 @@
 import { useEffect } from 'react';
 import {
-  CheckCircle2,
   CloudOff,
   ListTree,
-  Loader2,
   Maximize2,
   Minimize2,
   Moon,
@@ -118,26 +116,13 @@ export function App() {
           </div>
 
           <div className="topbar-right-group">
-            <div className="topbar-status">
-              {saveStatus === 'saving' && (
-                <span className="status-pill saving">
-                  <Loader2 size={12} className="spin" /> {t.statusSaving}
-                </span>
-              )}
-              {saveStatus === 'dirty' && (
-                <span className="status-pill dirty">{t.statusDirty}</span>
-              )}
-              {saveStatus === 'saved' && (
-                <span className="status-pill saved">
-                  <CheckCircle2 size={12} /> {t.statusSaved}
-                </span>
-              )}
-              {saveStatus === 'error' && (
+            {saveStatus === 'error' && (
+              <div className="topbar-status">
                 <span className="status-pill error">
-                  <CloudOff size={12} /> {t.statusError}
+                  <CloudOff size={ICON_SIZE.xs} /> {t.statusError}
                 </span>
-              )}
-            </div>
+              </div>
+            )}
 
             <div className="topbar-tools">
               {activeType === 'page' && (

@@ -1,8 +1,8 @@
 use anyhow::Result;
-use chrono::Utc;
+use chrono::{DateTime, NaiveDate, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
-use serde_json::Value;
-use std::collections::HashSet;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
 use crate::fts::tokenize_for_fts;
@@ -529,6 +529,47 @@ fn exec_single_op(
             config,
             rank,
         } => {
+            let prev_def: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT prop_type, config FROM property_defs WHERE id = ?1",
+                    params![id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+
+            let mut final_config = config.clone();
+            if let Some((old_type, old_config_str)) = prev_def {
+                let old_config: Value =
+                    serde_json::from_str(&old_config_str).unwrap_or_else(|_| json!({}));
+                if old_type != *prop_type {
+                    migrate_property_values_on_type_change(
+                        tx,
+                        id,
+                        db_id,
+                        &old_type,
+                        &old_config,
+                        prop_type,
+                        &mut final_config,
+                        hlc,
+                    )?;
+                } else if old_type == "relation" {
+                    let old_target = old_config
+                        .get("target_db_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let new_target = final_config
+                        .get("target_db_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if !old_target.is_empty() && old_target != new_target {
+                        tx.execute(
+                            "DELETE FROM block_links WHERE link_type = 'relation' AND prop_id = ?1",
+                            params![id],
+                        )?;
+                    }
+                }
+            }
+
             tx.execute(
                 "INSERT INTO property_defs(id, db_id, name, prop_type, config, rank, updated_at, hlc)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -544,7 +585,7 @@ fn exec_single_op(
                     db_id,
                     name,
                     prop_type,
-                    serde_json::to_string(config)?,
+                    serde_json::to_string(&final_config)?,
                     rank,
                     now_ms,
                     hlc,
@@ -620,4 +661,437 @@ fn reconstruct_property_input(
         return PropertyValueInput::Text(t.clone());
     }
     PropertyValueInput::Empty
+}
+
+const OPTION_PALETTE: &[&str] = &[
+    "#e5e7eb", "#dbeafe", "#dcfce7", "#fef3c7", "#fee2e2", "#ede9fe", "#ffedd5", "#cffafe",
+];
+
+struct OldPropRow {
+    item_key: String,
+    val_text: Option<String>,
+    val_num: Option<f64>,
+    val_date_end: Option<f64>,
+}
+
+fn format_num_for_text(n: f64) -> String {
+    if n.is_finite() && n.fract() == 0.0 && n.abs() < 1e15 {
+        format!("{}", n as i64)
+    } else {
+        format!("{}", n)
+    }
+}
+
+fn format_ms_to_utc_date(ms: f64) -> Option<String> {
+    if !ms.is_finite() {
+        return None;
+    }
+    DateTime::<Utc>::from_timestamp_millis(ms as i64).map(|dt| dt.format("%Y-%m-%d").to_string())
+}
+
+fn parse_single_date_to_utc_ms(raw: &str) -> Option<f64> {
+    let trimmed = raw.trim();
+    let date_part = trimmed.split(&['T', ' '][..]).next()?.replace('/', "-");
+    let mut parts = date_part.split('-');
+    let y: i32 = parts.next()?.parse().ok()?;
+    let m: u32 = parts.next()?.parse().ok()?;
+    let d: u32 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let nd = NaiveDate::from_ymd_opt(y, m, d)?;
+    let dt = nd.and_hms_opt(0, 0, 0)?.and_utc();
+    Some(dt.timestamp_millis() as f64)
+}
+
+fn parse_date_range_to_utc_ms(raw: &str) -> Option<(f64, f64)> {
+    let trimmed = raw.trim();
+    for sep in ["→", "~"] {
+        if let Some((a, b)) = trimmed.split_once(sep) {
+            if let (Some(start), Some(end)) =
+                (parse_single_date_to_utc_ms(a), parse_single_date_to_utc_ms(b))
+            {
+                return Some((start, end.max(start)));
+            }
+        }
+    }
+    let start = parse_single_date_to_utc_ms(trimmed)?;
+    Some((start, start))
+}
+
+fn parse_checkbox_str(raw: &str) -> Option<f64> {
+    match raw.trim().to_lowercase().as_str() {
+        "true" | "1" | "yes" | "y" | "是" | "✓" | "✔" | "checked" | "done" | "完成" | "已完成" => {
+            Some(1.0)
+        }
+        "false" | "0" | "no" | "n" | "否" | "unchecked" => Some(0.0),
+        _ => None,
+    }
+}
+
+fn extract_option_label_map(config: &Value) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    if let Some(arr) = config.get("options").and_then(|v| v.as_array()) {
+        for opt in arr {
+            if let (Some(id), Some(label)) = (
+                opt.get("id").and_then(|v| v.as_str()),
+                opt.get("label").and_then(|v| v.as_str()),
+            ) {
+                map.insert(id.to_string(), label.to_string());
+            }
+        }
+    }
+    map
+}
+
+fn find_option_id(config: &Value, id_or_label: &str) -> Option<String> {
+    let arr = config.get("options").and_then(|v| v.as_array())?;
+    let needle = id_or_label.trim();
+    // 优先精确匹配 id
+    for opt in arr {
+        if opt.get("id").and_then(|v| v.as_str()) == Some(needle) {
+            return Some(needle.to_string());
+        }
+    }
+    // 其次按 label 大小写不敏感匹配
+    let needle_lower = needle.to_lowercase();
+    for opt in arr {
+        if let (Some(id), Some(label)) = (
+            opt.get("id").and_then(|v| v.as_str()),
+            opt.get("label").and_then(|v| v.as_str()),
+        ) {
+            if label.trim().to_lowercase() == needle_lower {
+                return Some(id.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn ensure_select_option(config: &mut Value, label: &str) -> Option<String> {
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(existing_id) = find_option_id(config, trimmed) {
+        return Some(existing_id);
+    }
+    if !config.is_object() {
+        *config = json!({});
+    }
+    let obj = config.as_object_mut().unwrap();
+    let opts = obj
+        .entry("options")
+        .or_insert_with(|| Value::Array(Vec::new()));
+    if !opts.is_array() {
+        *opts = Value::Array(Vec::new());
+    }
+    let arr = opts.as_array_mut().unwrap();
+    let uuid_str = Uuid::now_v7().to_string();
+    let suffix = &uuid_str[uuid_str.len().saturating_sub(8)..];
+    let new_id = format!("opt_{}", suffix);
+    let color = OPTION_PALETTE[arr.len() % OPTION_PALETTE.len()];
+    arr.push(json!({
+        "id": new_id,
+        "label": trimmed,
+        "color": color,
+    }));
+    Some(new_id)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn migrate_property_values_on_type_change(
+    tx: &Transaction<'_>,
+    prop_id: &str,
+    db_id: &str,
+    old_type: &str,
+    old_config: &Value,
+    new_type: &str,
+    new_config: &mut Value,
+    hlc: &str,
+) -> Result<()> {
+    let old_opt_labels = extract_option_label_map(old_config);
+
+    // 1. 读取旧值并清空旧存储，保障索引与稀疏存储一致性
+    let mut old_rel_titles: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut old_pv_rows: BTreeMap<String, Vec<OldPropRow>> = BTreeMap::new();
+
+    if old_type == "relation" {
+        let mut stmt = tx.prepare(
+            "SELECT l.source_id, b.plain_text
+             FROM block_links l
+             JOIN blocks b ON b.id = l.target_id AND b.deleted_at IS NULL
+             WHERE l.link_type = 'relation' AND l.prop_id = ?1
+             ORDER BY l.source_id ASC, l.rank ASC",
+        )?;
+        let rows = stmt.query_map(params![prop_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (source_id, title) = row?;
+            let trimmed = title.trim().to_string();
+            if !trimmed.is_empty() {
+                old_rel_titles.entry(source_id).or_default().push(trimmed);
+            }
+        }
+        tx.execute(
+            "DELETE FROM block_links WHERE link_type = 'relation' AND prop_id = ?1",
+            params![prop_id],
+        )?;
+        tx.execute(
+            "DELETE FROM property_values WHERE prop_id = ?1",
+            params![prop_id],
+        )?;
+    } else {
+        let mut stmt = tx.prepare(
+            "SELECT block_id, item_key, val_text, val_num, val_date_end
+             FROM property_values
+             WHERE prop_id = ?1
+             ORDER BY block_id ASC, item_key ASC",
+        )?;
+        let rows = stmt.query_map(params![prop_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                OldPropRow {
+                    item_key: r.get(1)?,
+                    val_text: r.get(2)?,
+                    val_num: r.get(3)?,
+                    val_date_end: r.get(4)?,
+                },
+            ))
+        })?;
+        for row in rows {
+            let (block_id, entry) = row?;
+            old_pv_rows.entry(block_id).or_default().push(entry);
+        }
+        tx.execute(
+            "DELETE FROM property_values WHERE prop_id = ?1",
+            params![prop_id],
+        )?;
+    }
+
+    if new_type == "relation" {
+        // 其他类型切到 relation 时无法可靠反推目标行 ID，清空旧值即可
+        return Ok(());
+    }
+
+    // 统一将每行的旧值提炼为 (raw_num, raw_opt_ids, text_tokens)
+    let mut block_ids: Vec<String> = if old_type == "relation" {
+        old_rel_titles.keys().cloned().collect()
+    } else {
+        old_pv_rows.keys().cloned().collect()
+    };
+    block_ids.sort();
+
+    let mut ins_text = tx.prepare_cached(
+        "INSERT INTO property_values(block_id, db_id, prop_id, item_key, val_text, hlc)
+         VALUES (?1, ?2, ?3, '', ?4, ?5)",
+    )?;
+    let mut ins_num = tx.prepare_cached(
+        "INSERT INTO property_values(block_id, db_id, prop_id, item_key, val_num, hlc)
+         VALUES (?1, ?2, ?3, '', ?4, ?5)",
+    )?;
+    let mut ins_date = tx.prepare_cached(
+        "INSERT INTO property_values(block_id, db_id, prop_id, item_key, val_num, val_date_end, hlc)
+         VALUES (?1, ?2, ?3, '', ?4, ?5, ?6)",
+    )?;
+    let mut ins_multi = tx.prepare_cached(
+        "INSERT INTO property_values(block_id, db_id, prop_id, item_key, val_text, hlc)
+         VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+    )?;
+
+    for block_id in block_ids {
+        let mut raw_num: Option<f64> = None;
+        let mut raw_opt_ids: Vec<String> = Vec::new();
+        let mut tokens: Vec<String> = Vec::new();
+
+        if old_type == "relation" {
+            if let Some(titles) = old_rel_titles.get(&block_id) {
+                tokens.extend(titles.iter().cloned());
+            }
+        } else if let Some(rows) = old_pv_rows.get(&block_id) {
+            match old_type {
+                "text" | "url" => {
+                    if let Some(t) = rows.first().and_then(|r| r.val_text.as_deref()) {
+                        let s = t.trim();
+                        if !s.is_empty() {
+                            tokens.push(s.to_string());
+                        }
+                    }
+                }
+                "number" => {
+                    if let Some(n) = rows.first().and_then(|r| r.val_num) {
+                        raw_num = Some(n);
+                        tokens.push(format_num_for_text(n));
+                    }
+                }
+                "checkbox" => {
+                    if let Some(n) = rows.first().and_then(|r| r.val_num) {
+                        raw_num = Some(if n != 0.0 { 1.0 } else { 0.0 });
+                        tokens.push(if n != 0.0 { "true" } else { "false" }.to_string());
+                    }
+                }
+                "date" => {
+                    if let Some(r) = rows.first() {
+                        if let Some(start) = r.val_num {
+                            if let Some(start_str) = format_ms_to_utc_date(start) {
+                                let formatted = match r.val_date_end {
+                                    Some(end) if (end - start).abs() > f64::EPSILON => {
+                                        if let Some(end_str) = format_ms_to_utc_date(end) {
+                                            format!("{} → {}", start_str, end_str)
+                                        } else {
+                                            start_str
+                                        }
+                                    }
+                                    _ => start_str,
+                                };
+                                tokens.push(formatted);
+                            }
+                        }
+                    }
+                }
+                "select" => {
+                    if let Some(opt_id) = rows.first().and_then(|r| r.val_text.as_deref()) {
+                        if !opt_id.is_empty() {
+                            raw_opt_ids.push(opt_id.to_string());
+                            let label = old_opt_labels
+                                .get(opt_id)
+                                .cloned()
+                                .unwrap_or_else(|| opt_id.to_string());
+                            tokens.push(label);
+                        }
+                    }
+                }
+                "multi_select" => {
+                    for r in rows {
+                        let key = if !r.item_key.is_empty() {
+                            r.item_key.as_str()
+                        } else if let Some(t) = r.val_text.as_deref() {
+                            t
+                        } else {
+                            continue;
+                        };
+                        if !key.is_empty() {
+                            raw_opt_ids.push(key.to_string());
+                            let label = old_opt_labels
+                                .get(key)
+                                .cloned()
+                                .unwrap_or_else(|| key.to_string());
+                            tokens.push(label);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if tokens.is_empty() && raw_num.is_none() && raw_opt_ids.is_empty() {
+            continue;
+        }
+
+        match new_type {
+            "text" | "url" => {
+                let joined = tokens.join(", ");
+                if !joined.is_empty() {
+                    ins_text.execute(params![block_id, db_id, prop_id, joined, hlc])?;
+                }
+            }
+            "number" => {
+                let parsed = if old_type == "checkbox" {
+                    raw_num
+                } else if matches!(old_type, "text" | "url" | "select") {
+                    tokens
+                        .first()
+                        .and_then(|s| s.trim().parse::<f64>().ok())
+                        .filter(|n| n.is_finite())
+                } else {
+                    None
+                };
+                if let Some(n) = parsed {
+                    ins_num.execute(params![block_id, db_id, prop_id, n, hlc])?;
+                }
+            }
+            "checkbox" => {
+                let checked = if old_type == "number" {
+                    raw_num.map(|n| if n != 0.0 { 1.0 } else { 0.0 })
+                } else if matches!(old_type, "text" | "url" | "select") {
+                    tokens.first().and_then(|s| parse_checkbox_str(s))
+                } else {
+                    None
+                };
+                if let Some(v) = checked {
+                    ins_num.execute(params![block_id, db_id, prop_id, v, hlc])?;
+                }
+            }
+            "date" => {
+                if matches!(old_type, "text" | "url" | "select") {
+                    if let Some((start, end)) =
+                        tokens.first().and_then(|s| parse_date_range_to_utc_ms(s))
+                    {
+                        ins_date.execute(params![block_id, db_id, prop_id, start, end, hlc])?;
+                    }
+                }
+            }
+            "select" => {
+                let target_opt_id = if old_type == "multi_select" {
+                    if let Some(first_id) = raw_opt_ids.first() {
+                        if find_option_id(new_config, first_id).is_some() {
+                            Some(first_id.clone())
+                        } else {
+                            tokens
+                                .first()
+                                .and_then(|lbl| ensure_select_option(new_config, lbl))
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    let joined = tokens.join(", ");
+                    ensure_select_option(new_config, &joined)
+                };
+                if let Some(opt_id) = target_opt_id {
+                    ins_text.execute(params![block_id, db_id, prop_id, opt_id, hlc])?;
+                }
+            }
+            "multi_select" => {
+                let mut resolved_ids: Vec<String> = Vec::new();
+                if old_type == "select" {
+                    if let Some(first_id) = raw_opt_ids.first() {
+                        if find_option_id(new_config, first_id).is_some() {
+                            resolved_ids.push(first_id.clone());
+                        } else if let Some(lbl) = tokens.first() {
+                            if let Some(id) = ensure_select_option(new_config, lbl) {
+                                resolved_ids.push(id);
+                            }
+                        }
+                    }
+                } else {
+                    let raw_tags: Vec<String> = if matches!(old_type, "text" | "url") {
+                        tokens
+                            .iter()
+                            .flat_map(|s| s.split(&[',', '，', ';', '；'][..]))
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    } else {
+                        tokens
+                    };
+                    for tag in raw_tags {
+                        if let Some(id) = ensure_select_option(new_config, &tag) {
+                            resolved_ids.push(id);
+                        }
+                    }
+                }
+                let mut seen = HashSet::new();
+                for opt_id in resolved_ids {
+                    if seen.insert(opt_id.clone()) {
+                        ins_multi.execute(params![block_id, db_id, prop_id, opt_id, hlc])?;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    Ok(())
 }
