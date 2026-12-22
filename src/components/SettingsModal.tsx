@@ -1,9 +1,24 @@
 import { useEffect, useState } from 'react';
-import { Check, Copy, Cpu, Globe, HardDrive, Moon, Sun, Terminal, Trash2, X } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  HardDrive,
+  Maximize2,
+  Minimize2,
+  Moon,
+  SlidersHorizontal,
+  Sun,
+  Terminal,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type { CliInfo, WorkspaceInfo } from '../../shared/types';
 import { apiClient } from '../api/client';
 import { useI18n } from '../i18n';
+import { ICON_SIZE } from '../styles/tokens';
 import { useWorkspaceStore } from '../store/workspaceStore';
+
+type SettingsTab = 'appearance' | 'storage' | 'cli';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -22,6 +37,7 @@ export function SettingsModal() {
   const showToast = useWorkspaceStore((s) => s.showToast);
   const { locale, t } = useI18n();
 
+  const [activeTab, setActiveTab] = useState<SettingsTab>('appearance');
   const [info, setInfo] = useState<WorkspaceInfo | null>(null);
   const [cliInfo, setCliInfo] = useState<CliInfo | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -40,12 +56,12 @@ export function SettingsModal() {
     }
   };
 
-  const copyCommand = async (key: string, text: string) => {
+  const copyText = async (key: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
       showToast(t.toastCopied);
-      window.setTimeout(() => setCopiedKey(null), 2000);
+      window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1800);
     } catch {
       showToast(t.toastCopyFailed);
     }
@@ -54,6 +70,18 @@ export function SettingsModal() {
   useEffect(() => {
     if (open) void loadInfo();
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, setOpen]);
 
   if (!open) return null;
 
@@ -74,165 +102,346 @@ export function SettingsModal() {
     }
   };
 
+  const tabs: Array<{ id: SettingsTab; label: string; icon: typeof SlidersHorizontal }> = [
+    { id: 'appearance', label: t.settingsTabAppearance, icon: SlidersHorizontal },
+    { id: 'storage', label: t.settingsTabStorage, icon: HardDrive },
+    { id: 'cli', label: t.settingsTabCli, icon: Terminal },
+  ];
+
+  const tabMeta: Record<SettingsTab, { title: string; sub: string }> = {
+    appearance: { title: t.settingsTabAppearance, sub: t.settingsAppearanceSub },
+    storage: { title: t.settingsTabStorage, sub: t.settingsStorageSub },
+    cli: { title: t.settingsTabCli, sub: t.settingsCliSub },
+  };
+
+  const quickCliSample = 'kerno tree && kerno search "看板" --json';
+
   return (
-    <div className="modal-backdrop" onClick={() => setOpen(false)}>
-      <div className="schema-modal" style={{ width: 520 }} onClick={(e) => e.stopPropagation()}>
-        <div className="schema-modal-header">
-          <strong>{t.settingsModalTitle}</strong>
-          <button type="button" className="search-close" onClick={() => setOpen(false)}>
-            <X size={16} />
-          </button>
-        </div>
+    <div className="modal-backdrop settings-backdrop" onClick={() => setOpen(false)}>
+      <div className="settings-shell" onClick={(e) => e.stopPropagation()}>
+        {/* 左侧导航栏 */}
+        <aside className="settings-rail">
+          <div className="settings-rail-title">{t.settingsModalTitle}</div>
+          <nav className="settings-rail-nav">
+            {tabs.map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  className={`settings-rail-item ${isActive ? 'active' : ''}`}
+                  onClick={() => setActiveTab(tab.id)}
+                >
+                  <Icon size={ICON_SIZE.sm} />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </nav>
 
-        <div className="schema-modal-body">
-          <div className="settings-section">
-            <div className="settings-section-title">
-              <Globe size={13} /> {t.settingsAppearance}
-            </div>
-            <div className="settings-row">
-              <div>
-                <strong>{t.settingsLanguage}</strong>
-                <span>{t.settingsLanguageSub}</span>
-              </div>
-              <div className="lang-segmented" role="group" aria-label={t.settingsLanguage}>
-                <button
-                  type="button"
-                  className={`lang-seg-btn ${locale === 'zh' ? 'active' : ''}`}
-                  onClick={() => void setLocale('zh')}
-                >
-                  {t.langZh}
-                </button>
-                <button
-                  type="button"
-                  className={`lang-seg-btn ${locale === 'en' ? 'active' : ''}`}
-                  onClick={() => void setLocale('en')}
-                >
-                  {t.langEn}
-                </button>
-              </div>
-            </div>
-            <div className="settings-row">
-              <div>
-                <strong>{t.settingsTheme}</strong>
-                <span>{t.settingsThemeSub}</span>
-              </div>
-              <button type="button" className="subtle-btn" onClick={toggleTheme}>
-                {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
-                {theme === 'dark' ? t.settingsSwitchLight : t.settingsSwitchDark}
-              </button>
-            </div>
-            <div className="settings-row">
-              <div>
-                <strong>{t.settingsWidth}</strong>
-                <span>{t.settingsWidthSub}</span>
-              </div>
-              <button type="button" className="subtle-btn" onClick={toggleFullWidth}>
-                {fullWidth ? t.settingsWidthFullNow : t.settingsWidthStdNow}
-              </button>
-            </div>
+          <div className="settings-rail-footer">
+            <span className="settings-status-dot" />
+            <span>{t.settingsFooterNote}</span>
           </div>
+        </aside>
 
-          <div className="settings-section">
-            <div className="settings-section-title">
-              <Cpu size={13} /> {t.settingsEngineTitle}
+        {/* 右侧内容工作区 */}
+        <section className="settings-content">
+          <header className="settings-content-header">
+            <div>
+              <h2>{tabMeta[activeTab].title}</h2>
+              <p>{tabMeta[activeTab].sub}</p>
             </div>
-            {info ? (
-              <div className="storage-card">
-                <div className="storage-line">
-                  <span>{t.settingsRuntimeLabel}</span>
-                  <strong>
-                    {info.runtime === 'tauri' ? t.settingsRuntimeTauri : t.settingsRuntimeWeb}
-                  </strong>
+            <button
+              type="button"
+              className="search-close"
+              aria-label="Close"
+              onClick={() => setOpen(false)}
+            >
+              <X size={ICON_SIZE.md} />
+            </button>
+          </header>
+
+          <div className="settings-content-body">
+            {activeTab === 'appearance' && (
+              <>
+                <div className="settings-group-card">
+                  <div className="settings-item-row">
+                    <div className="settings-item-info">
+                      <strong>{t.settingsLanguage}</strong>
+                      <span>{t.settingsLanguageSub}</span>
+                    </div>
+                    <div className="lang-segmented" role="group" aria-label={t.settingsLanguage}>
+                      <button
+                        type="button"
+                        className={`lang-seg-btn ${locale === 'zh' ? 'active' : ''}`}
+                        onClick={() => void setLocale('zh')}
+                      >
+                        {t.langZh}
+                      </button>
+                      <button
+                        type="button"
+                        className={`lang-seg-btn ${locale === 'en' ? 'active' : ''}`}
+                        onClick={() => void setLocale('en')}
+                      >
+                        {t.langEn}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="settings-item-row">
+                    <div className="settings-item-info">
+                      <strong>{t.settingsTheme}</strong>
+                      <span>{t.settingsThemeSub}</span>
+                    </div>
+                    <div className="lang-segmented" role="group" aria-label={t.settingsTheme}>
+                      <button
+                        type="button"
+                        className={`lang-seg-btn ${theme === 'light' ? 'active' : ''}`}
+                        onClick={() => {
+                          if (theme !== 'light') toggleTheme();
+                        }}
+                      >
+                        <Sun size={ICON_SIZE.xs} />
+                        <span>{t.settingsThemeLight}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`lang-seg-btn ${theme === 'dark' ? 'active' : ''}`}
+                        onClick={() => {
+                          if (theme !== 'dark') toggleTheme();
+                        }}
+                      >
+                        <Moon size={ICON_SIZE.xs} />
+                        <span>{t.settingsThemeDark}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="settings-item-row">
+                    <div className="settings-item-info">
+                      <strong>{t.settingsWidth}</strong>
+                      <span>{t.settingsWidthSub}</span>
+                    </div>
+                    <div className="lang-segmented" role="group" aria-label={t.settingsWidth}>
+                      <button
+                        type="button"
+                        className={`lang-seg-btn ${!fullWidth ? 'active' : ''}`}
+                        onClick={() => {
+                          if (fullWidth) toggleFullWidth();
+                        }}
+                      >
+                        <Minimize2 size={ICON_SIZE.xs} />
+                        <span>{t.settingsWidthStd}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`lang-seg-btn ${fullWidth ? 'active' : ''}`}
+                        onClick={() => {
+                          if (!fullWidth) toggleFullWidth();
+                        }}
+                      >
+                        <Maximize2 size={ICON_SIZE.xs} />
+                        <span>{t.settingsWidthFull}</span>
+                      </button>
+                    </div>
+                  </div>
                 </div>
-                <div className="storage-line">
-                  <span>{t.settingsDeviceLabel}</span>
-                  <code>{info.device_id}</code>
+
+                <div className="settings-sub-block">
+                  <div className="settings-sub-label">{t.settingsShortcutsTitle}</div>
+                  <div className="settings-shortcuts-grid">
+                    <div className="shortcut-chip">
+                      <span>{t.globalSearch.replace('...', '')}</span>
+                      <kbd className="kbd-key">⌘K</kbd>
+                    </div>
+                    <div className="shortcut-chip">
+                      <span>{t.editorSave.split(' ')[0]}</span>
+                      <kbd className="kbd-key">⌘S</kbd>
+                    </div>
+                    <div className="shortcut-chip">
+                      <span>
+                        {t.navBack.split(' ')[0]} / {t.navForward.split(' ')[0]}
+                      </span>
+                      <span className="shortcut-keys">
+                        <kbd className="kbd-key">⌘[</kbd>
+                        <kbd className="kbd-key">⌘]</kbd>
+                      </span>
+                    </div>
+                    <div className="shortcut-chip">
+                      <span>
+                        {t.editorUndo.split(' ')[0]} / {t.editorRedo.split(' ')[0]}
+                      </span>
+                      <span className="shortcut-keys">
+                        <kbd className="kbd-key">⌘Z</kbd>
+                        <kbd className="kbd-key">⌘⇧Z</kbd>
+                      </span>
+                    </div>
+                  </div>
                 </div>
-                <div className="storage-line">
-                  <span>{t.settingsDbPathLabel}</span>
-                  <code className="path-code">{info.db_path}</code>
+              </>
+            )}
+
+            {activeTab === 'storage' && (
+              <>
+                {info ? (
+                  <>
+                    <div className="settings-metrics-grid">
+                      <div className="settings-metric-card">
+                        <span className="settings-metric-label">{t.settingsMetricPages}</span>
+                        <strong className="settings-metric-value">{info.page_count}</strong>
+                      </div>
+                      <div className="settings-metric-card">
+                        <span className="settings-metric-label">{t.settingsMetricBlocks}</span>
+                        <strong className="settings-metric-value">{info.block_count}</strong>
+                      </div>
+                      <div className="settings-metric-card">
+                        <span className="settings-metric-label">{t.settingsMetricDbSize}</span>
+                        <strong className="settings-metric-value">
+                          {formatBytes(info.db_size_bytes)}
+                        </strong>
+                      </div>
+                    </div>
+
+                    <div className="settings-group-card">
+                      <div className="settings-meta-row">
+                        <span>{t.settingsRuntimeLabel}</span>
+                        <strong className="settings-runtime-pill">
+                          <span className="settings-status-dot" />
+                          {info.runtime === 'tauri' ? t.settingsRuntimeTauri : t.settingsRuntimeWeb}
+                        </strong>
+                      </div>
+                      <div className="settings-meta-row">
+                        <span>{t.settingsDeviceLabel}</span>
+                        <code className="settings-mono-val">{info.device_id}</code>
+                      </div>
+                      <div className="settings-meta-row">
+                        <span>{t.settingsDbPathLabel}</span>
+                        <div className="settings-path-wrap">
+                          <code className="settings-mono-val path-ellipsis" title={info.db_path}>
+                            {info.db_path}
+                          </code>
+                          <button
+                            type="button"
+                            className="ghost-btn icon-btn square"
+                            title={t.toastCopied}
+                            onClick={() => void copyText('dbPath', info.db_path)}
+                          >
+                            {copiedKey === 'dbPath' ? (
+                              <Check size={ICON_SIZE.xs} />
+                            ) : (
+                              <Copy size={ICON_SIZE.xs} />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="settings-meta-row">
+                        <span>{t.settingsAssetsLabel}</span>
+                        <span className="settings-mono-val">
+                          {t.settingsAssetsVal(info.asset_count, formatBytes(info.asset_bytes))}
+                        </span>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <div className="schema-hint">{t.settingsLoadingInfo}</div>
+                )}
+
+                <div className="settings-sub-block">
+                  <div className="settings-sub-label">{t.settingsGcTitle}</div>
+                  <div className="settings-gc-card">
+                    <p>{t.settingsGcHint}</p>
+                    <div className="gc-actions">
+                      <button
+                        type="button"
+                        className="subtle-btn"
+                        disabled={cleaning}
+                        onClick={() => void runGc(7)}
+                      >
+                        <Trash2 size={ICON_SIZE.sm} /> {t.settingsGcSafe}
+                      </button>
+                      <button
+                        type="button"
+                        className="subtle-btn danger-text-btn"
+                        disabled={cleaning}
+                        onClick={() => void runGc(0)}
+                      >
+                        <Trash2 size={ICON_SIZE.sm} /> {t.settingsGcAll}
+                      </button>
+                    </div>
+                  </div>
                 </div>
-                <div className="storage-line">
-                  <span>{t.settingsScaleLabel}</span>
-                  <strong>
-                    {t.settingsScaleVal(
-                      info.page_count,
-                      info.block_count,
-                      formatBytes(info.db_size_bytes),
-                    )}
-                  </strong>
+              </>
+            )}
+
+            {activeTab === 'cli' && (
+              <>
+                <div className="settings-cli-badge">
+                  <span className="settings-status-dot" />
+                  <span>{t.settingsCliReadyBadge}</span>
                 </div>
-                <div className="storage-line">
-                  <span>{t.settingsAssetsLabel}</span>
-                  <strong>{t.settingsAssetsVal(info.asset_count, formatBytes(info.asset_bytes))}</strong>
+
+                {cliInfo ? (
+                  <div className="settings-terminal-card">
+                    <div className="settings-terminal-head">
+                      <span>Shell</span>
+                      <button
+                        type="button"
+                        className="ghost-btn"
+                        onClick={() => void copyText('install', cliInfo.install_cmd)}
+                      >
+                        {copiedKey === 'install' ? (
+                          <Check size={ICON_SIZE.xs} />
+                        ) : (
+                          <Copy size={ICON_SIZE.xs} />
+                        )}
+                        <span>
+                          {copiedKey === 'install' ? t.settingsCopied : t.settingsCopyInstall}
+                        </span>
+                      </button>
+                    </div>
+                    <pre className="settings-terminal-code">
+                      <code>{cliInfo.install_cmd}</code>
+                    </pre>
+                  </div>
+                ) : (
+                  <div className="schema-hint">{t.settingsLoadingInfo}</div>
+                )}
+
+                {cliInfo?.is_dev_mode && (
+                  <p className="schema-hint" style={{ margin: 0 }}>
+                    {t.settingsCliDevHint(cliInfo.data_dir)}
+                  </p>
+                )}
+
+                <div className="settings-sub-block">
+                  <div className="settings-sub-label">{t.settingsCliExamplesTitle}</div>
+                  <div className="settings-terminal-card">
+                    <div className="settings-terminal-head">
+                      <span>Quick Start</span>
+                      <button
+                        type="button"
+                        className="ghost-btn"
+                        onClick={() => void copyText('quick', quickCliSample)}
+                      >
+                        {copiedKey === 'quick' ? (
+                          <Check size={ICON_SIZE.xs} />
+                        ) : (
+                          <Copy size={ICON_SIZE.xs} />
+                        )}
+                        <span>{copiedKey === 'quick' ? t.settingsCopied : 'Copy'}</span>
+                      </button>
+                    </div>
+                    <pre className="settings-terminal-code">
+                      <code>{quickCliSample}</code>
+                    </pre>
+                  </div>
                 </div>
-              </div>
-            ) : (
-              <div className="schema-hint">{t.settingsLoadingInfo}</div>
+              </>
             )}
           </div>
-
-          {cliInfo && (
-            <div className="settings-section">
-              <div className="settings-section-title">
-                <Terminal size={13} /> {t.settingsCliTitle}
-              </div>
-              <p className="schema-hint" style={{ margin: 0 }}>
-                {t.settingsCliHint}
-              </p>
-              <div className="cli-cmd-box">
-                <code className="cli-cmd-text">{cliInfo.install_cmd}</code>
-                <button
-                  type="button"
-                  className="subtle-btn"
-                  onClick={() => void copyCommand('install', cliInfo.install_cmd)}
-                >
-                  {copiedKey === 'install' ? <Check size={13} /> : <Copy size={13} />}
-                  {copiedKey === 'install' ? t.settingsCopied : t.settingsCopyInstall}
-                </button>
-              </div>
-              {cliInfo.is_dev_mode && (
-                <p className="schema-hint" style={{ margin: 0 }}>
-                  {t.settingsCliDevHint(cliInfo.data_dir)}
-                </p>
-              )}
-            </div>
-          )}
-
-          <div className="settings-section">
-            <div className="settings-section-title">
-              <HardDrive size={13} /> {t.settingsGcTitle}
-            </div>
-            <p className="schema-hint" style={{ margin: 0 }}>
-              {t.settingsGcHint}
-            </p>
-            <div className="gc-actions">
-              <button
-                type="button"
-                className="subtle-btn"
-                disabled={cleaning}
-                onClick={() => void runGc(7)}
-              >
-                <Trash2 size={13} /> {t.settingsGcSafe}
-              </button>
-              <button
-                type="button"
-                className="subtle-btn danger-text-btn"
-                disabled={cleaning}
-                onClick={() => void runGc(0)}
-              >
-                <Trash2 size={13} /> {t.settingsGcAll}
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div className="schema-modal-footer">
-          <span className="schema-hint">{t.settingsFooterNote}</span>
-          <button type="button" className="primary-btn" onClick={() => setOpen(false)}>
-            {t.done}
-          </button>
-        </div>
+        </section>
       </div>
     </div>
   );

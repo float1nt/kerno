@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { v7 as uuidv7 } from 'uuid';
-import { generateKeyBetween } from 'fractional-indexing';
+import { generateKeyBetween, generateNKeysBetween } from 'fractional-indexing';
 import type {
   BoardQueryResult,
   DatabaseView,
@@ -47,6 +47,8 @@ interface DatabaseHostProps {
   onActiveViewChange?: (viewId: string) => void;
   onRemoveBlock?: () => void;
 }
+
+const EMPTY_COLUMN_WIDTHS: Record<string, number> = {};
 
 function countFilterRules(filter: FilterNode | null | undefined): number {
   if (!filter) return 0;
@@ -90,7 +92,11 @@ export function DatabaseHost({
   const undoStackRef = useRef<Array<{ txId: string; ops: MutationOp[] }>>([]);
   const redoStackRef = useRef<MutationOp[][]>([]);
   const historyBusyRef = useRef(false);
-  const [schemaModal, setSchemaModal] = useState<{ open: boolean; editing: PropertyDef | null }>({
+  const [schemaModal, setSchemaModal] = useState<{
+    open: boolean;
+    editing: PropertyDef | null;
+    initialRank?: string;
+  }>({
     open: false,
     editing: null,
   });
@@ -470,6 +476,123 @@ export function DatabaseHost({
     await mutateDb(ops, true);
   };
 
+  const handleDuplicateRows = async (targetRows: HydratedRow[]) => {
+    if (targetRows.length === 0) return;
+    const allRows = tableData?.rows ?? [];
+    const ops: MutationOp[] = [];
+
+    let ranks: string[];
+    if (targetRows.length === 1 && activeSorts.length === 0) {
+      const idx = allRows.findIndex((r) => r.block.id === targetRows[0].block.id);
+      const curRank = targetRows[0].block.rank;
+      const nextRank = idx >= 0 ? (allRows[idx + 1]?.block.rank ?? null) : null;
+      let r: string;
+      try {
+        r = nextRank && curRank < nextRank
+          ? generateKeyBetween(curRank, nextRank)
+          : generateKeyBetween(allRows[allRows.length - 1]?.block.rank ?? null, null);
+      } catch {
+        r = generateKeyBetween(allRows[allRows.length - 1]?.block.rank ?? null, null);
+      }
+      ranks = [r];
+    } else {
+      const sortedRanks = allRows.map((r) => r.block.rank).sort();
+      const lastRank = sortedRanks.length > 0 ? sortedRanks[sortedRanks.length - 1] : null;
+      ranks = generateNKeysBetween(lastRank, null, targetRows.length);
+    }
+
+    targetRows.forEach((orig, idx) => {
+      const newId = uuidv7();
+      const title = String((orig.block.content as { title?: string }).title || orig.block.plain_text || t.untitled);
+      const icon = String((orig.block.content as { icon?: string }).icon || '📄');
+      ops.push({
+        op: 'upsert_block',
+        id: newId,
+        parent_id: dbId,
+        page_id: dbId,
+        type: 'page',
+        rank: ranks[idx],
+        content: { ...orig.block.content, title, icon },
+        plain_text: title,
+        mentions: [],
+      });
+
+      for (const prop of propertyDefs) {
+        const cell = orig.properties[prop.id];
+        if (!cell) continue;
+        if (prop.prop_type === 'relation') {
+          if (cell.relations.length > 0) {
+            const relRanks = generateNKeysBetween(null, null, cell.relations.length);
+            ops.push({
+              op: 'set_relation_links',
+              source_id: newId,
+              prop_id: prop.id,
+              targets: cell.relations.map((rel, i) => ({ target_id: rel.target_id, rank: relRanks[i] })),
+            });
+          }
+        } else if (prop.prop_type === 'multi_select') {
+          if (cell.multi.length > 0) {
+            ops.push({
+              op: 'set_property_value',
+              block_id: newId,
+              db_id: dbId,
+              prop_id: prop.id,
+              value: { kind: 'multi_select', val: cell.multi },
+            });
+          }
+        } else if (prop.prop_type === 'date') {
+          if (cell.num !== null && cell.num !== undefined) {
+            ops.push({
+              op: 'set_property_value',
+              block_id: newId,
+              db_id: dbId,
+              prop_id: prop.id,
+              value: { kind: 'date', val: { start_ms: cell.num, end_ms: cell.date_end ?? cell.num } },
+            });
+          }
+        } else if (prop.prop_type === 'checkbox') {
+          if (cell.num === 1) {
+            ops.push({
+              op: 'set_property_value',
+              block_id: newId,
+              db_id: dbId,
+              prop_id: prop.id,
+              value: { kind: 'checkbox', val: true },
+            });
+          }
+        } else if (prop.prop_type === 'number') {
+          if (cell.num !== null && cell.num !== undefined) {
+            ops.push({
+              op: 'set_property_value',
+              block_id: newId,
+              db_id: dbId,
+              prop_id: prop.id,
+              value: { kind: 'number', val: cell.num },
+            });
+          }
+        } else if (cell.text) {
+          ops.push({
+            op: 'set_property_value',
+            block_id: newId,
+            db_id: dbId,
+            prop_id: prop.id,
+            value: { kind: 'text', val: cell.text },
+          });
+        }
+      }
+    });
+
+    await mutateDb(ops, true);
+  };
+
+  const handleDeleteRows = async (ids: string[]) => {
+    if (ids.length === 0) return;
+    await mutateDb(
+      ids.map((id) => ({ op: 'soft_delete_block' as const, id })),
+      true,
+    );
+  };
+
   const handleSaveProperty = async (prop: {
     id: string;
     name: string;
@@ -528,15 +651,6 @@ export function DatabaseHost({
       rank: generateKeyBetween(lastRank, null),
     });
     updateActiveViewConfig({ date_prop_id: propId });
-  };
-
-  const toggleSort = (propId: string) => {
-    const existing = activeSorts.find((s) => s.prop_id === propId);
-    let next: SortRule[];
-    if (!existing) next = [{ prop_id: propId, dir: 'asc' }];
-    else if (existing.dir === 'asc') next = [{ prop_id: propId, dir: 'desc' }];
-    else next = [];
-    updateActiveViewConfig({ sorts: next });
   };
 
   if (notFound) {
@@ -882,7 +996,13 @@ export function DatabaseHost({
               propertyDefs={propertyDefs}
               rows={tableData?.rows ?? []}
               sorts={activeSorts}
-              onToggleSort={toggleSort}
+              columnWidths={activeView?.config.column_widths ?? EMPTY_COLUMN_WIDTHS}
+              onUpdateColumnWidths={(column_widths) => updateActiveViewConfig({ column_widths })}
+              onSetSort={(propId, dir) =>
+                updateActiveViewConfig({ sorts: dir ? [{ prop_id: propId, dir }] : [] })
+              }
+              onInsertRow={(rank) => void handleAddRow(undefined, rank)}
+              onDuplicateRows={(targetRows) => void handleDuplicateRows(targetRows)}
               onUpdateRowTitle={(row: HydratedRow, newTitle: string) =>
                 void mutateDb(
                   [
@@ -913,9 +1033,10 @@ export function DatabaseHost({
                   true,
                 )
               }
-              onDeleteRow={(id) => void mutateDb([{ op: 'soft_delete_block', id }], true)}
-              onAddProperty={() => setSchemaModal({ open: true, editing: null })}
+              onDeleteRows={(ids) => void handleDeleteRows(ids)}
+              onAddProperty={(initialRank) => setSchemaModal({ open: true, editing: null, initialRank })}
               onEditProperty={(prop) => setSchemaModal({ open: true, editing: prop })}
+              onDeleteProperty={(propId) => void handleDeleteProperty(propId)}
             />
           )}
         </>
@@ -926,6 +1047,7 @@ export function DatabaseHost({
           dbId={dbId}
           existingProps={propertyDefs}
           editingProp={schemaModal.editing}
+          initialRank={schemaModal.initialRank}
           onClose={() => setSchemaModal({ open: false, editing: null })}
           onSave={handleSaveProperty}
           onDelete={handleDeleteProperty}

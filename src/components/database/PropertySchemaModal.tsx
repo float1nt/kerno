@@ -33,6 +33,7 @@ interface PropertySchemaModalProps {
   dbId: string;
   existingProps: PropertyDef[];
   editingProp: PropertyDef | null; // null = 新增列
+  initialRank?: string;
   onClose: () => void;
   onSave: (prop: {
     id: string;
@@ -48,6 +49,7 @@ export function PropertySchemaModal({
   dbId,
   existingProps,
   editingProp,
+  initialRank,
   onClose,
   onSave,
   onDelete,
@@ -111,7 +113,7 @@ export function PropertySchemaModal({
         name: trimmed,
         prop_type: propType,
         config,
-        rank: editingProp?.rank ?? generateKeyBetween(lastRank, null),
+        rank: editingProp?.rank ?? initialRank ?? generateKeyBetween(lastRank, null),
       });
       onClose();
     } finally {

@@ -78,6 +78,7 @@ export interface DatabaseView {
     group_by?: string | null;
     date_prop_id?: string | null;
     hidden_props?: string[];
+    column_widths?: Record<string, number>;
     [key: string]: unknown;
   };
   rank: string;
