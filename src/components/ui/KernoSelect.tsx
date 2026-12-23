@@ -140,7 +140,7 @@ export function KernoSelect({
         ref={triggerRef}
         type="button"
         disabled={disabled}
-        title={title}
+        title={title ?? selectedOpt?.label}
         aria-haspopup="listbox"
         aria-expanded={open}
         className={triggerClass}

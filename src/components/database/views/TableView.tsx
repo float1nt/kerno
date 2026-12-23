@@ -49,8 +49,14 @@ function getDefaultColWidth(prop: PropertyDef | null): number {
       return 88;
     case 'number':
       return 100;
-    case 'select':
-      return 128;
+    case 'select': {
+      const longestOpt = (prop.config.options ?? []).reduce((max, o) => {
+        let units = 0;
+        for (const ch of o.label) units += ch.charCodeAt(0) > 255 ? 12.5 : 7.2;
+        return Math.max(max, Math.ceil(units + 44));
+      }, 128);
+      return Math.min(220, Math.max(128, longestOpt));
+    }
     case 'multi_select':
       return 172;
     case 'date':

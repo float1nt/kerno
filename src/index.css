@@ -1895,11 +1895,18 @@ body.is-col-resizing * {
 }
 .db-table .kerno-select-trigger.variant-pill {
   max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
 }
 .db-table .multi-tags {
   max-width: 100%;
+  flex-wrap: wrap;
+}
+.db-table .tag-pill {
+  max-width: 100%;
   overflow: hidden;
-  flex-wrap: nowrap;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .date-sep {
   font-size: 11px;
@@ -2632,11 +2639,13 @@ body.is-col-resizing * {
 .kerno-select-trigger.variant-pill {
   justify-content: flex-start;
   width: 100%;
+  min-width: 0;
   min-height: 26px;
   padding: 2px 4px;
   margin: -2px -4px;
   border: none;
   border-radius: var(--radius-xs);
+  overflow: hidden;
 }
 .kerno-select-trigger.variant-pill:hover,
 .kerno-select-trigger.variant-pill.is-open {
@@ -2709,14 +2718,14 @@ body.is-col-resizing * {
 }
 
 .kerno-select-pill {
-  display: inline-flex;
-  align-items: center;
+  display: inline-block;
+  vertical-align: middle;
   max-width: 100%;
   padding: 2px 8px;
   border-radius: var(--radius-xs);
   font-size: 12px;
   font-weight: 500;
-  line-height: 1.4;
+  line-height: 1.45;
   color: #1f2937;
   background: var(--bg-subtle);
   overflow: hidden;
