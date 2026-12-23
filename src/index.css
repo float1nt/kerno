@@ -702,41 +702,67 @@ kbd {
   border-radius: 0;
 }
 
-/* 协调 Notion 风格排版字号比例（覆盖 BlockNote 默认过大的 3em/2em 标题） */
+/* 协调出版级中英混排字号比例与呼吸感（覆盖 BlockNote 默认过大的 3em/2em 标题） */
 .editor-surface .bn-default-styles {
+  font-family: var(--font-sans);
   font-size: 15px;
-  line-height: 1.65;
+  line-height: 1.8;
+  letter-spacing: 0.012em;
+  font-kerning: normal;
+  text-rendering: optimizeLegibility;
+  line-break: strict;
+  overflow-wrap: break-word;
 }
 .editor-surface .bn-block-outer {
-  line-height: 1.65;
+  line-height: 1.8;
+}
+.editor-surface .bn-block-content[data-content-type='paragraph'] {
+  padding-block: 3px;
+  text-align: justify;
+  text-justify: inter-ideograph;
+}
+.editor-surface .bn-block-content[data-content-type='bulletListItem'],
+.editor-surface .bn-block-content[data-content-type='numberedListItem'] {
+  padding-block: 2px;
+  line-height: 1.78;
+}
+.editor-surface .bn-inline-content strong,
+.editor-surface .bn-inline-content b {
+  font-weight: 600;
+  color: var(--text);
 }
 .editor-surface [data-content-type='heading'] {
-  --level: 1.62em;
-  margin-top: 16px;
-  margin-bottom: 2px;
-  line-height: 1.35;
-  letter-spacing: -0.015em;
+  --level: 1.56em;
+  margin-top: 26px;
+  margin-bottom: 6px;
+  line-height: 1.38;
+  font-weight: 700;
+  letter-spacing: -0.01em;
 }
 .editor-surface [data-content-type='heading'][data-level='2'] {
-  --level: 1.32em;
-  margin-top: 14px;
-  margin-bottom: 2px;
-  line-height: 1.38;
+  --level: 1.28em;
+  margin-top: 24px;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+  line-height: 1.42;
+  font-weight: 650;
 }
 .editor-surface [data-content-type='heading'][data-level='3'] {
-  --level: 1.12em;
-  margin-top: 10px;
-  margin-bottom: 1px;
-  line-height: 1.42;
+  --level: 1.1em;
+  margin-top: 18px;
+  margin-bottom: 4px;
+  line-height: 1.45;
+  font-weight: 600;
 }
 .editor-surface [data-prev-level='1'] {
-  --prev-level: 1.62em;
+  --prev-level: 1.56em;
 }
 .editor-surface [data-prev-level='2'] {
-  --prev-level: 1.32em;
+  --prev-level: 1.28em;
 }
 .editor-surface [data-prev-level='3'] {
-  --prev-level: 1.12em;
+  --prev-level: 1.1em;
 }
 .editor-surface .bn-side-menu[data-block-type='heading'][data-level='1'] {
   height: 44px;
