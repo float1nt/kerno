@@ -160,6 +160,9 @@ export function App() {
           } else {
             editorActions?.undo();
           }
+        } else if (activeType === 'database' && !inEditableInput && !e.shiftKey && keyLower === 'y') {
+          e.preventDefault();
+          editorActions?.redo();
         }
       } else if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
         if (e.key === 'ArrowLeft') {

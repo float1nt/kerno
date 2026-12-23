@@ -49,7 +49,7 @@ fi
 
 if [ "$SKIP_BUILD" -eq 0 ]; then
   echo "==> [2/5] 编译 Release 版 $APP_NAME..."
-  pnpm tauri build
+  pnpm tauri build --bundles app
 else
   echo "==> [2/5] 已跳过编译 (--skip-build)"
 fi

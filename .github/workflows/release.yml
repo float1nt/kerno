@@ -1,0 +1,122 @@
+name: Release (macOS / Windows / Linux)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release tag name (e.g. v0.1.0)'
+        required: true
+        default: 'v0.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  publish-tauri:
+    name: Build ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS Apple Silicon (arm64)
+            platform: macos-latest
+            args: '--target aarch64-apple-darwin'
+            rust_target: aarch64-apple-darwin
+            cli_artifact: kerno-cli-macos-arm64
+          - label: macOS Intel (x64)
+            platform: macos-latest
+            args: '--target x86_64-apple-darwin'
+            rust_target: x86_64-apple-darwin
+            cli_artifact: kerno-cli-macos-x64
+          - label: Windows (x64)
+            platform: windows-latest
+            args: ''
+            rust_target: x86_64-pc-windows-msvc
+            cli_artifact: kerno-cli-windows-x64.exe
+          - label: Linux (x64)
+            platform: ubuntu-22.04
+            args: ''
+            rust_target: x86_64-unknown-linux-gnu
+            cli_artifact: kerno-cli-linux-x64
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Linux Tauri system dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run unit tests
+        run: pnpm test
+
+      - name: Build Tauri bundles & create draft release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
+          releaseName: 'Kerno ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}'
+          releaseBody: 'Local-First Notion Workspace powered by Rust & SQLite. See assets below for macOS, Windows, and Linux installers plus standalone CLI binaries.'
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}
+
+      - name: Build standalone kerno-cli binary
+        working-directory: src-tauri
+        run: cargo build --release --bin kerno-cli --target ${{ matrix.rust_target }}
+
+      - name: Stage standalone CLI artifact (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          mkdir -p dist-cli
+          cp "src-tauri/target/${{ matrix.rust_target }}/release/kerno-cli" "dist-cli/${{ matrix.cli_artifact }}"
+
+      - name: Stage standalone CLI artifact (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-cli | Out-Null
+          Copy-Item "src-tauri/target/${{ matrix.rust_target }}/release/kerno-cli.exe" "dist-cli/${{ matrix.cli_artifact }}"
+
+      - name: Upload standalone CLI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.cli_artifact }}
+          path: dist-cli/${{ matrix.cli_artifact }}

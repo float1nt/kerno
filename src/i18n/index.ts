@@ -1,6 +1,7 @@
 import { locales as bnLocales } from '@blocknote/core';
 import type { PropType } from '../../shared/types';
 import { useWorkspaceStore } from '../store/workspaceStore';
+import { formatShortcut } from '../utils/platform';
 
 export type Locale = 'zh' | 'en';
 
@@ -84,11 +85,11 @@ export const MESSAGES = {
     statusSaved: '已保存到本地',
     statusSavedOps: (n: number) => `（${n} 项变更）`,
     statusError: '保存失败，正在保留快照重试',
-    navBack: '后退 (⌘[)',
-    navForward: '前进 (⌘])',
-    editorUndo: '撤销 (⌘Z)',
-    editorRedo: '重做 (⌘⇧Z)',
-    editorSave: '立即保存 (⌘S)',
+    navBack: `后退 (${formatShortcut('[')})`,
+    navForward: `前进 (${formatShortcut(']')})`,
+    editorUndo: `撤销 (${formatShortcut('Z')})`,
+    editorRedo: `重做 (${formatShortcut('Z', { shift: true })})`,
+    editorSave: `立即保存 (${formatShortcut('S')})`,
     toastPageDeletedRedirect: '该页面已删除，已自动返回上一页',
     tocShow: '展开页面大纲',
     tocHide: '收起页面大纲',
@@ -454,11 +455,11 @@ export const MESSAGES = {
     statusSaved: 'Saved locally',
     statusSavedOps: (n: number) => ` (${n} ops)`,
     statusError: 'Save failed, retrying with snapshot',
-    navBack: 'Back (⌘[)',
-    navForward: 'Forward (⌘])',
-    editorUndo: 'Undo (⌘Z)',
-    editorRedo: 'Redo (⌘⇧Z)',
-    editorSave: 'Save now (⌘S)',
+    navBack: `Back (${formatShortcut('[')})`,
+    navForward: `Forward (${formatShortcut(']')})`,
+    editorUndo: `Undo (${formatShortcut('Z')})`,
+    editorRedo: `Redo (${formatShortcut('Z', { shift: true })})`,
+    editorSave: `Save now (${formatShortcut('S')})`,
     toastPageDeletedRedirect: 'Page was deleted; redirected to previous page',
     tocShow: 'Show page outline',
     tocHide: 'Hide page outline',

@@ -10,8 +10,11 @@
     "build": "tsc --noEmit && vite build",
     "test": "tsx --test server/engine.test.ts src/editor/treeDiff.test.ts",
     "tauri": "tauri",
+    "build:cli": "cargo build --manifest-path src-tauri/Cargo.toml --release --bin kerno-cli",
     "release:install": "bash scripts/install-macos.sh",
-    "release:install:fast": "bash scripts/install-macos.sh --fast"
+    "release:install:fast": "bash scripts/install-macos.sh --fast",
+    "release:install:linux": "bash scripts/install-linux.sh",
+    "release:install:win": "powershell -ExecutionPolicy Bypass -File scripts/install-windows.ps1"
   },
   "dependencies": {
     "@blocknote/core": "^0.24.0",

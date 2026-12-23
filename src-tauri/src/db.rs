@@ -276,11 +276,11 @@ fn seed_welcome_workspace(conn: &mut Connection, clock: &mut HlcClock) -> Result
                     "props": {},
                     "inlineContent": [{
                         "type": "text",
-                        "text": "输入 / 唤起块菜单，输入 @ 建立页面双向链接，按 Cmd+K 体验 1~2 字中英文毫秒检索。",
+                        "text": "输入 / 唤起块菜单，输入 @ 建立页面双向链接，按 Cmd+K / Ctrl+K 体验 1~2 字中英文毫秒检索。",
                         "styles": {}
                     }]
                 }),
-                plain_text: "输入 / 唤起块菜单，输入 @ 建立页面双向链接，按 Cmd+K 体验 1~2 字中英文毫秒检索。".into(),
+                plain_text: "输入 / 唤起块菜单，输入 @ 建立页面双向链接，按 Cmd+K / Ctrl+K 体验 1~2 字中英文毫秒检索。".into(),
                 mentions: vec![],
             },
             MutationOp::UpsertBlock {

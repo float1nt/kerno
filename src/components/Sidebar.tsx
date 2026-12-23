@@ -18,6 +18,7 @@ import {
 import type { MarkdownImportAsset, MarkdownImportFile, NavItem } from '../../shared/types';
 import { apiClient } from '../api/client';
 import { useI18n } from '../i18n';
+import { formatShortcut } from '../utils/platform';
 import { useWorkspaceStore, type DropPlacement } from '../store/workspaceStore';
 import { BlockIcon } from './icons/BlockIcon';
 import { IconPicker } from './icons/IconPicker';
@@ -309,7 +310,7 @@ export function Sidebar() {
       <button type="button" className="sidebar-search-btn" onClick={() => setSearchOpen(true)}>
         <Search size={14} />
         <span>{t.globalSearch}</span>
-        <kbd>⌘K</kbd>
+        <kbd>{formatShortcut('K')}</kbd>
       </button>
 
       <div className="sidebar-section-header">

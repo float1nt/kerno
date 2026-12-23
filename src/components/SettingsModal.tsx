@@ -15,6 +15,7 @@ import {
 import type { CliInfo, WorkspaceInfo } from '../../shared/types';
 import { apiClient } from '../api/client';
 import { useI18n } from '../i18n';
+import { formatShortcut } from '../utils/platform';
 import { ICON_SIZE } from '../styles/tokens';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
@@ -254,19 +255,19 @@ export function SettingsModal() {
                   <div className="settings-shortcuts-grid">
                     <div className="shortcut-chip">
                       <span>{t.globalSearch.replace('...', '')}</span>
-                      <kbd className="kbd-key">⌘K</kbd>
+                      <kbd className="kbd-key">{formatShortcut('K')}</kbd>
                     </div>
                     <div className="shortcut-chip">
                       <span>{t.editorSave.split(' ')[0]}</span>
-                      <kbd className="kbd-key">⌘S</kbd>
+                      <kbd className="kbd-key">{formatShortcut('S')}</kbd>
                     </div>
                     <div className="shortcut-chip">
                       <span>
                         {t.navBack.split(' ')[0]} / {t.navForward.split(' ')[0]}
                       </span>
                       <span className="shortcut-keys">
-                        <kbd className="kbd-key">⌘[</kbd>
-                        <kbd className="kbd-key">⌘]</kbd>
+                        <kbd className="kbd-key">{formatShortcut('[')}</kbd>
+                        <kbd className="kbd-key">{formatShortcut(']')}</kbd>
                       </span>
                     </div>
                     <div className="shortcut-chip">
@@ -274,8 +275,8 @@ export function SettingsModal() {
                         {t.editorUndo.split(' ')[0]} / {t.editorRedo.split(' ')[0]}
                       </span>
                       <span className="shortcut-keys">
-                        <kbd className="kbd-key">⌘Z</kbd>
-                        <kbd className="kbd-key">⌘⇧Z</kbd>
+                        <kbd className="kbd-key">{formatShortcut('Z')}</kbd>
+                        <kbd className="kbd-key">{formatShortcut('Z', { shift: true })}</kbd>
                       </span>
                     </div>
                   </div>

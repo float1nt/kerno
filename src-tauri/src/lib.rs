@@ -37,7 +37,10 @@ fn resolve_data_dir(app: &tauri::App) -> PathBuf {
             .unwrap_or_else(|| PathBuf::from("data"));
         return dev_dir;
     }
-    // 生产打包版使用 macOS 标准 ~/Library/Application Support/com.kerno.workspace/
+    // 生产打包版按系统标准目录落盘（与 CLI default_cli_data_dir 保持三端一致）：
+    // - macOS:   ~/Library/Application Support/com.kerno.workspace/
+    // - Windows: %APPDATA%\com.kerno.workspace\
+    // - Linux:   $XDG_DATA_HOME/com.kerno.workspace/ (~/.local/share/com.kerno.workspace/)
     app.path()
         .app_data_dir()
         .unwrap_or_else(|_| PathBuf::from("data"))

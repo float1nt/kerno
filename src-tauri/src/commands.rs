@@ -135,15 +135,56 @@ pub fn import_markdown_files(
 
 #[tauri::command]
 pub fn get_cli_info(state: State<'_, AppState>) -> Result<CliInfo, String> {
-    let exe_path = std::env::current_exe()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|_| "/Applications/Kerno.app/Contents/MacOS/kerno".to_string());
+    let current_exe = std::env::current_exe().ok();
+
+    #[cfg(target_os = "windows")]
+    let (exe_path, install_cmd) = {
+        // Windows 下若同目录存在独立控制台版 kerno-cli.exe，优先指向它以获得完整管道/重定向支持
+        let resolved = current_exe
+            .as_ref()
+            .and_then(|p| {
+                let sibling = p.with_file_name("kerno-cli.exe");
+                if sibling.exists() {
+                    Some(sibling)
+                } else {
+                    Some(p.clone())
+                }
+            })
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| r"%LOCALAPPDATA%\Kerno\kerno-cli.exe".to_string());
+        let cmd = format!(
+            "$bin=\"$env:LOCALAPPDATA\\Kerno\\bin\"; New-Item -ItemType Directory -Force -Path $bin | Out-Null; Set-Content -Path \"$bin\\kerno.cmd\" -Value ('@echo off' + \"`r`n\" + '\"{}\" %*'); $p=[Environment]::GetEnvironmentVariable('Path','User'); if($p -notlike \"*$bin*\"){{[Environment]::SetEnvironmentVariable('Path',\"$p;$bin\",'User')}}",
+            resolved
+        );
+        (resolved, cmd)
+    };
+
+    #[cfg(target_os = "macos")]
+    let (exe_path, install_cmd) = {
+        let resolved = current_exe
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| "/Applications/Kerno.app/Contents/MacOS/kerno".to_string());
+        let cmd = format!(
+            "mkdir -p ~/.local/bin && ln -sf \"{}\" ~/.local/bin/kerno",
+            resolved
+        );
+        (resolved, cmd)
+    };
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let (exe_path, install_cmd) = {
+        let resolved = current_exe
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| "/usr/bin/kerno".to_string());
+        let cmd = format!(
+            "mkdir -p ~/.local/bin && ln -sf \"{}\" ~/.local/bin/kerno",
+            resolved
+        );
+        (resolved, cmd)
+    };
+
     let data_dir = state.data_dir.to_string_lossy().to_string();
     let db_path = state.db_path.to_string_lossy().to_string();
-    let install_cmd = format!(
-        "mkdir -p ~/.local/bin && ln -sf \"{}\" ~/.local/bin/kerno",
-        exe_path
-    );
     Ok(CliInfo {
         executable_path: exe_path,
         data_dir,
