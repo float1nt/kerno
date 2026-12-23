@@ -11,6 +11,7 @@ import { apiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import { KernoSelect } from '../ui/KernoSelect';
+import { BlockIcon } from '../icons/BlockIcon';
 
 interface PropertyCellProps {
   prop: PropertyDef;
@@ -318,7 +319,7 @@ function RelationCell({
                     className={`relation-opt ${checked ? 'checked' : ''}`}
                     onClick={() => toggleTarget(c.id)}
                   >
-                    <span>{c.icon}</span>
+                    <BlockIcon icon={c.icon} fallback="page" size={14} />
                     <span className="relation-opt-title">{c.title}</span>
                     {checked && <span className="relation-check">✓</span>}
                   </button>

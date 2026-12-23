@@ -3400,3 +3400,329 @@ body.is-col-resizing * {
   height: var(--icon-xs);
   flex-shrink: 0;
 }
+
+/* ============================================================
+ * 矢量图标体系与高级图标库选择器（Linear / Notion Pro 风格）
+ * ============================================================ */
+.kerno-block-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+  line-height: 1;
+}
+.kerno-block-icon.is-badge {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  transition: transform var(--transition-fast), border-color var(--transition-fast),
+    background var(--transition-fast), box-shadow var(--transition-fast);
+}
+.kerno-block-icon.is-badge:not(.is-color-default) {
+  background: color-mix(in srgb, currentColor 11%, var(--bg-elevated));
+  border-color: color-mix(in srgb, currentColor 24%, var(--border));
+}
+.kerno-block-icon.is-badge.is-emoji {
+  font-size: 24px;
+}
+
+.page-icon-btn {
+  padding: 0;
+  border: none;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  cursor: pointer;
+}
+.page-icon-btn:hover .kerno-block-icon.is-badge {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-sm);
+  transform: translateY(-1px);
+}
+
+.nav-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--transition-fast), transform var(--transition-fast);
+}
+.nav-icon-btn:hover {
+  background: var(--bg-active);
+}
+.nav-row.active .nav-icon-btn .kerno-block-icon.is-color-default {
+  color: var(--text);
+}
+
+.db-embedded-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--transition-fast);
+}
+.db-embedded-icon-btn:not(:disabled):hover {
+  background: var(--bg-hover);
+}
+.db-embedded-icon-btn:disabled {
+  cursor: default;
+}
+
+.search-hit-page,
+.backlink-page,
+.topbar-breadcrumb,
+.breadcrumb-parent-btn,
+.page-mention-pill,
+.trash-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.icon-library-popover {
+  position: fixed;
+  z-index: 1200;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-lg);
+  max-height: 396px;
+  overflow: hidden;
+  animation: kerno-pop-in 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes kerno-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.icon-lib-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.icon-lib-search {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-sidebar);
+  transition: border-color var(--transition-fast);
+}
+.icon-lib-search:focus-within {
+  border-color: var(--accent);
+}
+.icon-lib-search-ic {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+.icon-lib-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  font-family: inherit;
+}
+.icon-lib-input::placeholder {
+  color: var(--text-muted);
+}
+.icon-lib-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.icon-lib-clear:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.icon-lib-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-sidebar);
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--transition-fast), color var(--transition-fast),
+    border-color var(--transition-fast);
+}
+.icon-lib-tool-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.icon-lib-cats {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.icon-lib-cats::-webkit-scrollbar {
+  display: none;
+}
+.icon-lib-cat {
+  height: 24px;
+  padding: 0 9px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+.icon-lib-cat:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.icon-lib-cat.active {
+  background: var(--bg-active);
+  color: var(--text);
+}
+
+.icon-lib-colors {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border);
+}
+.icon-lib-colors-label {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.icon-lib-swatches {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.icon-lib-swatch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  transition: transform var(--transition-fast), border-color var(--transition-fast);
+}
+.icon-lib-swatch:hover {
+  transform: scale(1.12);
+}
+.icon-lib-swatch.active {
+  border-color: var(--text);
+}
+.icon-lib-swatch-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+}
+.icon-lib-swatch-dot.is-default {
+  background: linear-gradient(135deg, #9ca3af 50%, #374151 50%);
+}
+
+.icon-lib-grid {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 4px;
+  overflow-y: auto;
+  max-height: 224px;
+  padding: 2px;
+}
+.icon-lib-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast),
+    color var(--transition-fast), transform var(--transition-fast);
+}
+.icon-lib-cell:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+  transform: translateY(-1px);
+}
+.icon-lib-cell.active {
+  background: var(--bg-active);
+  border-color: var(--accent);
+  color: var(--text);
+}
+.icon-lib-cell-svg {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.icon-lib-empty {
+  grid-column: 1 / -1;
+  padding: 26px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-muted);
+}

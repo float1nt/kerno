@@ -31,8 +31,8 @@ import { buildEditorDocumentFromRows } from './converters';
 import { PageSyncController } from './syncController';
 import type { BlockSnap, EditorBlockLike } from './treeDiff';
 import { RowPropertiesPanel } from '../components/database/RowPropertiesPanel';
-
-const QUICK_ICONS = ['📄', '⚡', '📝', '🧠', '🧱', '🚀', '📌', '📚', '💡', '🎯'];
+import { BlockIcon } from '../components/icons/BlockIcon';
+import { IconPicker } from '../components/icons/IconPicker';
 
 function buildDefaultDatabaseSchemaOps(dbId: string, locale: Locale): MutationOp[] {
   const t = getMessages(locale);
@@ -124,10 +124,19 @@ function InnerBlockNoteEditor({
   const { locale, t } = useI18n();
 
   const pageMeta = page.content as { title?: string; icon?: string };
+  const navIconOverride = useWorkspaceStore((s) => s.navItems.find((n) => n.id === page.id)?.icon);
   const [title, setTitle] = useState(pageMeta.title || page.plain_text || '');
-  const [icon, setIcon] = useState(pageMeta.icon || '📄');
+  const [icon, setIcon] = useState(pageMeta.icon || 'icon:file-text');
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
+  const iconBtnRef = useRef<HTMLButtonElement | null>(null);
   const [headings, setHeadings] = useState<Array<{ id: string; level: number; text: string }>>([]);
+
+  // 当用户从侧边栏图标选择器直接修改了当前页图标时，同步更新页头图标
+  useEffect(() => {
+    if (navIconOverride && navIconOverride !== icon) {
+      setIcon(navIconOverride);
+    }
+  }, [navIconOverride]);
 
   const editor = useCreateBlockNote({
     schema: appBlockSchema,
@@ -537,7 +546,7 @@ function InnerBlockNoteEditor({
         title: n.title,
         subtext: n.type === 'database' ? t.mentionTypeDb : t.mentionTypePage,
         group: t.mentionGroupWorkspace,
-        icon: <span style={{ fontSize: 15 }}>{n.icon}</span>,
+        icon: <BlockIcon icon={n.icon} fallback={n.type} size={15} />,
         onItemClick: () => {
           editor.insertInlineContent([
             {
@@ -613,40 +622,37 @@ function InnerBlockNoteEditor({
               className="ghost-btn"
               onClick={() => void selectItem(parentDb.id, 'database')}
             >
-              <ArrowLeft size={13} /> {t.backToDb(parentDb.icon, parentDb.title)}
+              <ArrowLeft size={13} />
+              <BlockIcon icon={parentDb.icon} fallback="database" size={14} />
+              <span>{t.backToDbName(parentDb.title)}</span>
             </button>
           </div>
         )}
 
-        {/* 页面 Header：图标 + 标题 + 快捷动作 */}
+        {/* 页面 Header：矢量图标库 + 标题 + 快捷动作 */}
         <div className="page-header">
           <div className="page-icon-wrap">
             <button
+              ref={iconBtnRef}
               type="button"
               className="page-icon-btn"
               onClick={() => setIconPickerOpen((v) => !v)}
               title={t.changeIcon}
+              aria-label={t.changeIcon}
             >
-              {icon}
+              <BlockIcon icon={icon} fallback="page" size={24} badge />
             </button>
-            {iconPickerOpen && (
-              <div className="icon-popover">
-                {QUICK_ICONS.map((em) => (
-                  <button
-                    key={em}
-                    type="button"
-                    className="icon-option"
-                    onClick={() => {
-                      setIcon(em);
-                      setIconPickerOpen(false);
-                      persistTitle(title, em);
-                    }}
-                  >
-                    {em}
-                  </button>
-                ))}
-              </div>
-            )}
+            <IconPicker
+              open={iconPickerOpen}
+              anchorEl={iconBtnRef.current}
+              value={icon}
+              fallback="page"
+              onSelect={(nextIcon) => {
+                setIcon(nextIcon);
+                persistTitle(title, nextIcon);
+              }}
+              onClose={() => setIconPickerOpen(false)}
+            />
           </div>
 
           <input
@@ -718,7 +724,7 @@ function InnerBlockNoteEditor({
                   }}
                 >
                   <div className="backlink-page">
-                    <span>{bl.source_page_icon}</span>
+                    <BlockIcon icon={bl.source_page_icon} fallback="page" size={14} />
                     <strong>{bl.source_page_title}</strong>
                     <ArrowUpRight size={13} />
                   </div>

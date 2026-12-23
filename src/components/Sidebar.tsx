@@ -19,6 +19,8 @@ import type { MarkdownImportAsset, MarkdownImportFile, NavItem } from '../../sha
 import { apiClient } from '../api/client';
 import { useI18n } from '../i18n';
 import { useWorkspaceStore, type DropPlacement } from '../store/workspaceStore';
+import { BlockIcon } from './icons/BlockIcon';
+import { IconPicker } from './icons/IconPicker';
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg)$/i;
 const MD_EXT_RE = /\.m(d|arkdown)$/i;
@@ -50,11 +52,18 @@ export function Sidebar() {
   const setSettingsOpen = useWorkspaceStore((s) => s.setSettingsOpen);
   const showToast = useWorkspaceStore((s) => s.showToast);
   const flushActiveEditor = useWorkspaceStore((s) => s.flushActiveEditor);
+  const updateItemIcon = useWorkspaceStore((s) => s.updateItemIcon);
   const { t } = useI18n();
 
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
+  const [iconPickerTarget, setIconPickerTarget] = useState<{
+    id: string;
+    type: 'page' | 'database';
+    icon: string;
+    anchorEl: HTMLElement;
+  } | null>(null);
 
   // 侧边栏拖拽状态
   const [dragId, setDragId] = useState<string | null>(null);
@@ -236,7 +245,23 @@ export function Sidebar() {
               {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
             </button>
 
-            <span className="nav-icon">{item.icon}</span>
+            <button
+              type="button"
+              className="nav-icon-btn"
+              title={t.changeIcon}
+              aria-label={t.changeIcon}
+              onClick={(e) => {
+                e.stopPropagation();
+                const el = e.currentTarget;
+                setIconPickerTarget((prev) =>
+                  prev?.id === item.id
+                    ? null
+                    : { id: item.id, type: item.type, icon: item.icon, anchorEl: el },
+                );
+              }}
+            >
+              <BlockIcon icon={item.icon} fallback={item.type} size={15} />
+            </button>
             <span className="nav-title">{item.title}</span>
 
             <div className="nav-actions" onClick={(e) => e.stopPropagation()}>
@@ -442,7 +467,11 @@ export function Sidebar() {
               trashItems.map((tItem) => (
                 <div key={tItem.id} className="trash-row">
                   <div className="trash-info">
-                    <span>{tItem.icon}</span>
+                    <BlockIcon
+                      icon={tItem.icon}
+                      fallback={tItem.type === 'database' ? 'database' : 'page'}
+                      size={14}
+                    />
                     <span className="trash-title">{tItem.title}</span>
                     {tItem.descendant_count > 0 && (
                       <span className="trash-sub">{t.trashSubBlocks(tItem.descendant_count)}</span>
@@ -462,6 +491,22 @@ export function Sidebar() {
           </div>
         </div>
       )}
+      <IconPicker
+        open={Boolean(iconPickerTarget)}
+        anchorEl={iconPickerTarget?.anchorEl ?? null}
+        value={
+          iconPickerTarget
+            ? navItems.find((n) => n.id === iconPickerTarget.id)?.icon ?? iconPickerTarget.icon
+            : null
+        }
+        fallback={iconPickerTarget?.type ?? 'page'}
+        onSelect={(nextIcon) => {
+          if (iconPickerTarget) {
+            void updateItemIcon(iconPickerTarget.id, nextIcon);
+          }
+        }}
+        onClose={() => setIconPickerTarget(null)}
+      />
     </aside>
   );
 }

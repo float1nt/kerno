@@ -106,6 +106,7 @@ interface WorkspaceState {
   deleteItem: (id: string) => Promise<void>;
   restoreItem: (id: string) => Promise<void>;
   updatePageMeta: (id: string, title: string, icon: string) => Promise<void>;
+  updateItemIcon: (id: string, nextIcon: string) => Promise<void>;
   setSearchOpen: (open: boolean) => void;
   setTrashOpen: (open: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
@@ -343,7 +344,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         page_id: parentId ?? id,
         type: 'page',
         rank,
-        content: { title: t.untitledPage, icon: '📄' },
+        content: { title: t.untitledPage, icon: 'icon:file-text' },
         plain_text: t.untitledPage,
         mentions: [],
       },
@@ -388,7 +389,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         page_id: parentId ?? dbId,
         type: 'database',
         rank,
-        content: { title: t.newDatabase, icon: '🗂️' },
+        content: { title: t.newDatabase, icon: 'icon:database:blue' },
         plain_text: t.newDatabase,
         mentions: [],
       },
@@ -613,6 +614,43 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set((state) => ({
       navItems: state.navItems.map((n) => (n.id === id ? { ...n, title: title || '无标题', icon } : n)),
     }));
+  },
+
+  async updateItemIcon(id, nextIcon) {
+    const existingNav = get().navItems.find((n) => n.id === id);
+    set((state) => ({
+      navItems: state.navItems.map((n) => (n.id === id ? { ...n, icon: nextIcon } : n)),
+      activeBreadcrumb:
+        state.activeBreadcrumb && state.activeId === id
+          ? { ...state.activeBreadcrumb, icon: nextIcon }
+          : state.activeBreadcrumb,
+    }));
+    try {
+      const bundle = await apiClient.loadPage(id);
+      const blk = bundle.page;
+      await apiClient.applyOps(
+        [
+          {
+            op: 'upsert_block',
+            id: blk.id,
+            parent_id: blk.parent_id,
+            page_id: blk.page_id,
+            type: blk.type,
+            rank: blk.rank,
+            content: { ...blk.content, icon: nextIcon },
+            plain_text: blk.plain_text,
+            mentions: [],
+          },
+        ],
+        false,
+      );
+      if (existingNav?.type === 'database') {
+        get().bumpDbVersion(id);
+      }
+    } catch (err) {
+      console.error('[updateItemIcon] failed:', err);
+      await get().refreshNav();
+    }
   },
 
   setSearchOpen(open) {

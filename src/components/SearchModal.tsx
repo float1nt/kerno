@@ -5,6 +5,7 @@ import { apiClient } from '../api/client';
 import { useI18n } from '../i18n';
 import { ICON_SIZE } from '../styles/tokens';
 import { useWorkspaceStore } from '../store/workspaceStore';
+import { BlockIcon } from './icons/BlockIcon';
 
 export function SearchModal() {
   const open = useWorkspaceStore((s) => s.searchOpen);
@@ -114,7 +115,12 @@ export function SearchModal() {
               >
                 <div className="search-hit-top">
                   <span className="search-hit-page">
-                    {hit.page_icon} {hit.page_title}
+                    <BlockIcon
+                      icon={hit.page_icon}
+                      fallback={hit.block_type === 'database' ? 'database' : 'page'}
+                      size={14}
+                    />
+                    <span>{hit.page_title}</span>
                   </span>
                   <span className="search-hit-type">{t.blockTypeLabel(hit.block_type)}</span>
                 </div>

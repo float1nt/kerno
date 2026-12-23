@@ -24,6 +24,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PageEditor } from './editor/PageEditor';
 import { DatabaseView } from './components/DatabaseView';
+import { BlockIcon } from './components/icons/BlockIcon';
 
 export function App() {
   const init = useWorkspaceStore((s) => s.init);
@@ -229,18 +230,18 @@ export function App() {
                         className="breadcrumb-parent-btn"
                         onClick={() => void selectItem(activeBreadcrumb.parent!.id, 'database')}
                       >
-                        <span>{activeBreadcrumb.parent.icon}</span>
+                        <BlockIcon icon={activeBreadcrumb.parent.icon} fallback="database" size={14} />
                         <span>{activeBreadcrumb.parent.title}</span>
                       </button>
                       <span className="breadcrumb-sep">/</span>
                     </>
                   )}
-                  <span>{activeBreadcrumb.icon}</span>
+                  <BlockIcon icon={activeBreadcrumb.icon} fallback="page" size={14} />
                   <span>{activeBreadcrumb.title}</span>
                 </>
               ) : activeNav ? (
                 <>
-                  <span>{activeNav.icon}</span>
+                  <BlockIcon icon={activeNav.icon} fallback={activeNav.type} size={14} />
                   <span>{activeNav.title}</span>
                 </>
               ) : (

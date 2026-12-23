@@ -220,7 +220,7 @@ export function PropertySchemaModal({
                 value={targetDbId}
                 options={databases.map((db) => ({
                   value: db.id,
-                  label: `${db.icon} ${db.title}${db.id === dbId ? t.schemaCurrentDbSuffix : ''}`,
+                  label: `${db.title}${db.id === dbId ? t.schemaCurrentDbSuffix : ''}`,
                 }))}
                 onChange={(v) => setTargetDbId(v)}
               />

@@ -31,6 +31,8 @@ import { useI18n } from '../../i18n';
 import { ICON_SIZE } from '../../styles/tokens';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import { KernoSelect } from '../ui/KernoSelect';
+import { BlockIcon } from '../icons/BlockIcon';
+import { IconPicker } from '../icons/IconPicker';
 import { ViewTabsBar } from './ViewTabsBar';
 import { FilterBuilder } from './FilterBuilder';
 import { PropertySchemaModal } from './PropertySchemaModal';
@@ -82,7 +84,9 @@ export function DatabaseHost({
   const [views, setViews] = useState<DatabaseView[]>([]);
   const [propertyDefs, setPropertyDefs] = useState<PropertyDef[]>([]);
   const [dbTitle, setDbTitle] = useState('');
-  const [dbIcon, setDbIcon] = useState('🗂️');
+  const [dbIcon, setDbIcon] = useState('icon:database:blue');
+  const [iconPickerOpen, setIconPickerOpen] = useState(false);
+  const dbIconBtnRef = useRef<HTMLButtonElement | null>(null);
   const [collapsed, setCollapsed] = useState(false);
 
   // 当前视图投影状态（持久化到 database_views.config）
@@ -214,7 +218,7 @@ export function DatabaseHost({
           setViews(mergeServerViews(res.views));
           setPropertyDefs(res.property_defs);
           setDbTitle(String((res.db.content as { title?: string }).title || res.db.plain_text || ''));
-          setDbIcon(String((res.db.content as { icon?: string }).icon || '🗂️'));
+          setDbIcon(String((res.db.content as { icon?: string }).icon || 'icon:database:blue'));
           if (!activeViewId && res.views[0]) setActiveViewId(res.views[0].id);
           setLoading(false);
           return;
@@ -459,7 +463,7 @@ export function DatabaseHost({
         page_id: dbId,
         type: 'page',
         rank: finalRank,
-        content: { title: t.defaultNewRow, icon: '📄' },
+        content: { title: t.defaultNewRow, icon: 'icon:file-text' },
         plain_text: t.defaultNewRow,
         mentions: [],
       },
@@ -504,7 +508,7 @@ export function DatabaseHost({
     targetRows.forEach((orig, idx) => {
       const newId = uuidv7();
       const title = String((orig.block.content as { title?: string }).title || orig.block.plain_text || t.untitled);
-      const icon = String((orig.block.content as { icon?: string }).icon || '📄');
+      const icon = String((orig.block.content as { icon?: string }).icon || 'icon:file-text');
       ops.push({
         op: 'upsert_block',
         id: newId,
@@ -686,7 +690,18 @@ export function DatabaseHost({
           >
             {collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
           </button>
-          <span className="db-embedded-icon">{dbIcon}</span>
+          <button
+            ref={dbIconBtnRef}
+            type="button"
+            className="db-embedded-icon-btn"
+            disabled={mode === 'linked'}
+            title={mode === 'linked' ? undefined : t.changeIcon}
+            onClick={() => {
+              if (mode !== 'linked') setIconPickerOpen((v) => !v);
+            }}
+          >
+            <BlockIcon icon={dbIcon} fallback="database" size={16} />
+          </button>
           {mode === 'linked' && (
             <span className="linked-view-tag" title={t.dbLinkedTooltip}>
               <Link2 size={11} /> {t.dbLinkedBadge}
@@ -747,9 +762,16 @@ export function DatabaseHost({
       ) : (
         <div className="page-header" style={{ marginBottom: 12 }}>
           <div className="db-title-row">
-            <span className="page-icon-btn" style={{ cursor: 'default' }}>
-              {dbIcon}
-            </span>
+            <button
+              ref={dbIconBtnRef}
+              type="button"
+              className="page-icon-btn"
+              title={t.changeIcon}
+              aria-label={t.changeIcon}
+              onClick={() => setIconPickerOpen((v) => !v)}
+            >
+              <BlockIcon icon={dbIcon} fallback="database" size={24} badge />
+            </button>
             <input
               className="page-title-input"
               value={dbTitle}
@@ -1041,6 +1063,35 @@ export function DatabaseHost({
           )}
         </>
       )}
+
+      <IconPicker
+        open={iconPickerOpen}
+        anchorEl={dbIconBtnRef.current}
+        value={dbIcon}
+        fallback="database"
+        onSelect={(nextIcon) => {
+          setDbIcon(nextIcon);
+          void updatePageMeta(dbId, dbTitle || t.untitledDb, nextIcon);
+          if (!dbBlock || mode === 'linked') return;
+          void apiClient.applyOps(
+            [
+              {
+                op: 'upsert_block',
+                id: dbBlock.id,
+                parent_id: dbBlock.parent_id,
+                page_id: dbBlock.page_id,
+                type: 'database',
+                rank: dbBlock.rank,
+                content: { ...dbBlock.content, title: dbTitle || t.untitledDb, icon: nextIcon },
+                plain_text: dbTitle || t.untitledDb,
+                mentions: [],
+              },
+            ],
+            false,
+          );
+        }}
+        onClose={() => setIconPickerOpen(false)}
+      />
 
       {schemaModal.open && (
         <PropertySchemaModal

@@ -5,6 +5,7 @@ import { ArrowUpRight, Database, Link2, X } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { DatabaseHost } from '../components/database/DatabaseHost';
+import { BlockIcon } from '../components/icons/BlockIcon';
 
 const ISOLATED_EVENTS = [
   'keydown',
@@ -88,7 +89,9 @@ export const PageMentionInline = createReactInlineContentSpec(
             }
           }}
         >
-          <span className="page-mention-icon">{icon}</span>
+          <span className="page-mention-icon">
+            <BlockIcon icon={icon} fallback={navItem?.type ?? 'page'} size={13} />
+          </span>
           <span className="page-mention-title">{title}</span>
         </span>
       );
@@ -128,7 +131,9 @@ export const SubPageBlock = createReactBlockSpec(
           }}
           className="subpage-card"
         >
-          <span className="subpage-card-icon">{icon}</span>
+          <span className="subpage-card-icon">
+            <BlockIcon icon={icon} fallback="page" size={16} />
+          </span>
           <span className="subpage-card-title">{title}</span>
           <ArrowUpRight size={14} className="subpage-card-arrow" />
         </div>
@@ -230,10 +235,8 @@ export const LinkedViewBlock = createReactBlockSpec(
                         });
                       }}
                     >
-                      <Database size={13} />
-                      <span>
-                        {db.icon} {db.title}
-                      </span>
+                      <BlockIcon icon={db.icon} fallback="database" size={14} />
+                      <span>{db.title}</span>
                     </button>
                   ))}
                 </div>
