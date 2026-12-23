@@ -6,9 +6,10 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
 use crate::cli::commands::{
-    cmd_db_add, cmd_db_query, cmd_db_schema, cmd_db_update, cmd_delete, cmd_export_json,
-    cmd_export_md, cmd_info, cmd_page_append, cmd_page_create, cmd_page_get, cmd_page_update,
-    cmd_search, cmd_trash_list, cmd_trash_restore, cmd_tree, cmd_undo, read_markdown_input,
+    cmd_db_add, cmd_db_create, cmd_db_query, cmd_db_schema, cmd_db_update, cmd_delete,
+    cmd_export_json, cmd_export_md, cmd_info, cmd_page_append, cmd_page_create, cmd_page_get,
+    cmd_page_update, cmd_search, cmd_trash_list, cmd_trash_restore, cmd_tree, cmd_undo,
+    read_markdown_input,
 };
 use crate::cli::prop_codec::{CliError, CliResult};
 use crate::db::open_cli_state;
@@ -182,6 +183,19 @@ pub enum PageAction {
 
 #[derive(Subcommand, Debug)]
 pub enum DbAction {
+    /// 创建新结构化数据库（支持自定义字段 Schema JSON 与默认表格视图）
+    Create {
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        icon: Option<String>,
+        /// 父页面 ID（省略则在工作区根创建）
+        #[arg(long)]
+        parent: Option<String>,
+        /// 自定义字段 Schema JSON 数组，如 '[{"name":"模块域","type":"select","options":["加密流量","用户识别"]}]'
+        #[arg(long)]
+        schema_json: Option<String>,
+    },
     /// 查看数据库 Schema（字段、选项、Relation 与视图）
     Schema { db_id: String },
     /// 查询数据库记录（支持 --view、--where、--sort、--filter-json）
@@ -371,6 +385,19 @@ pub fn execute_cli(cli: Cli) -> CliResult<String> {
             }
         },
         Command::Db { action } => match action {
+            DbAction::Create {
+                title,
+                icon,
+                parent,
+                schema_json,
+            } => cmd_db_create(
+                &mut state,
+                &title,
+                icon.as_deref(),
+                parent.as_deref(),
+                schema_json.as_deref(),
+                cli.json,
+            ),
             DbAction::Schema { db_id } => cmd_db_schema(&state, &db_id, cli.json),
             DbAction::Query {
                 db_id,

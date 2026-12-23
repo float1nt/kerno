@@ -654,6 +654,234 @@ pub fn cmd_page_update(
     }
 }
 
+pub fn cmd_db_create(
+    state: &mut CliState,
+    title: &str,
+    icon: Option<&str>,
+    parent_id: Option<&str>,
+    schema_json: Option<&str>,
+    as_json: bool,
+) -> CliResult<String> {
+    require_writable(state)?;
+    let trimmed_title = title.trim();
+    if trimmed_title.is_empty() {
+        return Err(CliError::usage("Database --title cannot be empty."));
+    }
+
+    let page_id = if let Some(pid) = parent_id {
+        let exists: bool = state
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM blocks WHERE id = ?1 AND deleted_at IS NULL)",
+                params![pid],
+                |r| r.get(0),
+            )?;
+        if !exists {
+            return Err(CliError::not_found(format!(
+                "Parent block not found: {} {}",
+                pid,
+                db_hint(state)
+            )));
+        }
+        pid.to_string()
+    } else {
+        String::new()
+    };
+
+    let last_rank: Option<String> = match parent_id {
+        Some(pid) => state
+            .conn
+            .query_row(
+                "SELECT rank FROM blocks WHERE parent_id = ?1 AND deleted_at IS NULL ORDER BY rank DESC LIMIT 1",
+                params![pid],
+                |r| r.get(0),
+            )
+            .optional()?,
+        None => state
+            .conn
+            .query_row(
+                "SELECT rank FROM blocks WHERE parent_id IS NULL AND deleted_at IS NULL ORDER BY rank DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?,
+    };
+    let db_rank = generate_key_after(last_rank.as_deref());
+    let db_id = Uuid::now_v7().to_string();
+    let db_icon = icon.unwrap_or("🗂️").to_string();
+    let effective_page_id = if page_id.is_empty() {
+        db_id.clone()
+    } else {
+        page_id
+    };
+
+    let mut ops: Vec<MutationOp> = vec![MutationOp::UpsertBlock {
+        id: db_id.clone(),
+        parent_id: parent_id.map(|s| s.to_string()),
+        page_id: effective_page_id,
+        block_type: "database".to_string(),
+        rank: db_rank,
+        content: json!({ "title": trimmed_title, "icon": db_icon }),
+        plain_text: trimmed_title.to_string(),
+        mentions: vec![],
+    }];
+
+    let default_colors = [
+        "#dbeafe", "#dcfce7", "#ede9fe", "#ffedd5", "#fce7f3", "#e5e7eb", "#fef3c7", "#cffafe",
+    ];
+    let mut created_props: Vec<Value> = Vec::new();
+    let mut first_select_prop_id: Option<String> = None;
+
+    if let Some(raw_schema) = schema_json {
+        let items: Vec<Value> = serde_json::from_str(raw_schema)
+            .map_err(|e| CliError::usage(format!("Invalid --schema-json array: {}", e)))?;
+        let ranks = generate_n_keys_after(None, items.len());
+        for (idx, item) in items.into_iter().enumerate() {
+            let name = item
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| CliError::usage("Each schema column must have a non-empty 'name'."))?
+                .to_string();
+            let prop_type = item
+                .get("type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("text")
+                .to_string();
+            if !matches!(
+                prop_type.as_str(),
+                "text" | "url" | "number" | "checkbox" | "select" | "multi_select" | "date" | "relation"
+            ) {
+                return Err(CliError::usage(format!(
+                    "Unsupported column type '{}' for '{}'.",
+                    prop_type, name
+                )));
+            }
+            let prop_id = format!("p_{}", Uuid::now_v7());
+            let mut config = item
+                .get("config")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            if let Some(opts) = item.get("options").and_then(|v| v.as_array()) {
+                let mut normalized = Vec::new();
+                for (oi, opt) in opts.iter().enumerate() {
+                    let color = default_colors[oi % default_colors.len()];
+                    if let Some(lbl) = opt.as_str() {
+                        normalized.push(json!({
+                            "id": format!("opt_{}", Uuid::now_v7()),
+                            "label": lbl,
+                            "color": color,
+                        }));
+                    } else if let Some(obj) = opt.as_object() {
+                        let lbl = obj
+                            .get("label")
+                            .and_then(|v| v.as_str())
+                            .ok_or_else(|| CliError::usage("Option object requires 'label'."))?;
+                        let oid = obj
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| format!("opt_{}", Uuid::now_v7()));
+                        let c = obj
+                            .get("color")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(color);
+                        normalized.push(json!({ "id": oid, "label": lbl, "color": c }));
+                    }
+                }
+                config = json!({ "options": normalized });
+            }
+            if prop_type == "select" && first_select_prop_id.is_none() {
+                first_select_prop_id = Some(prop_id.clone());
+            }
+            created_props.push(json!({ "id": prop_id, "name": name, "type": prop_type }));
+            ops.push(MutationOp::UpsertPropertyDef {
+                id: prop_id,
+                db_id: db_id.clone(),
+                name,
+                prop_type,
+                config,
+                rank: ranks[idx].clone(),
+            });
+        }
+    } else {
+        let ranks = generate_n_keys_after(None, 3);
+        let p_status = format!("p_{}", Uuid::now_v7());
+        first_select_prop_id = Some(p_status.clone());
+        ops.push(MutationOp::UpsertPropertyDef {
+            id: p_status.clone(),
+            db_id: db_id.clone(),
+            name: "状态".to_string(),
+            prop_type: "select".to_string(),
+            config: json!({
+                "options": [
+                    { "id": "opt_todo", "label": "待办", "color": "#e5e7eb" },
+                    { "id": "opt_doing", "label": "进行中", "color": "#dbeafe" },
+                    { "id": "opt_done", "label": "已完成", "color": "#dcfce7" }
+                ]
+            }),
+            rank: ranks[0].clone(),
+        });
+        ops.push(MutationOp::UpsertPropertyDef {
+            id: format!("p_{}", Uuid::now_v7()),
+            db_id: db_id.clone(),
+            name: "标签".to_string(),
+            prop_type: "multi_select".to_string(),
+            config: json!({ "options": [] }),
+            rank: ranks[1].clone(),
+        });
+        ops.push(MutationOp::UpsertPropertyDef {
+            id: format!("p_{}", Uuid::now_v7()),
+            db_id: db_id.clone(),
+            name: "更新日期".to_string(),
+            prop_type: "date".to_string(),
+            config: json!({}),
+            rank: ranks[2].clone(),
+        });
+        created_props.push(json!({ "id": p_status, "name": "状态", "type": "select" }));
+    }
+
+    let view_count = if first_select_prop_id.is_some() { 2 } else { 1 };
+    let view_ranks = generate_n_keys_after(None, view_count);
+    ops.push(MutationOp::UpsertView {
+        id: Uuid::now_v7().to_string(),
+        db_id: db_id.clone(),
+        name: "全部文档".to_string(),
+        view_type: "table".to_string(),
+        config: json!({ "sorts": [] }),
+        rank: view_ranks[0].clone(),
+    });
+    if let Some(group_prop) = first_select_prop_id {
+        ops.push(MutationOp::UpsertView {
+            id: Uuid::now_v7().to_string(),
+            db_id: db_id.clone(),
+            name: "分类看板".to_string(),
+            view_type: "board".to_string(),
+            config: json!({ "group_by": group_prop }),
+            rank: view_ranks[1].clone(),
+        });
+    }
+
+    let clock = state.clock.as_mut().unwrap();
+    let res = apply_ops(&mut state.conn, clock, &ops, true)?;
+
+    if as_json {
+        to_json_pretty(&json!({
+            "db_id": db_id,
+            "title": trimmed_title,
+            "icon": db_icon,
+            "properties": created_props,
+            "tx_id": res.tx_id,
+        }))
+    } else {
+        Ok(format!(
+            "Created database {} {} ({})\ntx_id: {}",
+            db_icon, trimmed_title, db_id, res.tx_id
+        ))
+    }
+}
+
 pub fn cmd_db_schema(state: &CliState, db_id: &str, as_json: bool) -> CliResult<String> {
     let db = load_live_block(state, db_id, "Database")?;
     if db.block_type != "database" {
