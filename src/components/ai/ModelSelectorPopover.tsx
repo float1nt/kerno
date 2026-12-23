@@ -45,11 +45,12 @@ export function resolveEffectiveEffort(
   modelOpt: AgentModelOption | undefined,
   selectedEffort: string,
 ): string {
-  if (!modelOpt || modelOpt.efforts.length === 0) return '';
-  if (selectedEffort && modelOpt.efforts.includes(selectedEffort)) {
+  const efforts = modelOpt?.efforts ?? [];
+  if (efforts.length === 0) return '';
+  if (selectedEffort && efforts.includes(selectedEffort)) {
     return selectedEffort;
   }
-  return modelOpt.default_effort || modelOpt.efforts[0] || '';
+  return modelOpt?.default_effort || efforts[0] || '';
 }
 
 export function getProviderVisualStatus(

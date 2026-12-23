@@ -197,21 +197,13 @@ export function AgentDrawer() {
     }
   }, [runs]);
 
-  if (!aiEnabled || !open) return null;
-
-  const activeRun = runs.find((r) => r.status === 'running') ?? null;
   const resolvedProviderId =
     aiProvider === 'auto'
       ? providers.find((p) => p.installed && p.auth_state === 'ready' && p.id !== 'custom')?.id ??
         providers.find((p) => p.installed && p.id !== 'custom')?.id ??
-        'codex'
+        'agy'
       : aiProvider;
   const resolvedProvider = providers.find((p) => p.id === resolvedProviderId);
-  const resolvedStatus = getProviderVisualStatus(
-    resolvedProvider,
-    aiProbeResults[resolvedProviderId],
-    locale,
-  );
   const activeModelOption = useMemo(() => {
     if (!resolvedProvider) return undefined;
     if (aiModel) {
@@ -220,6 +212,15 @@ export function AgentDrawer() {
     }
     return resolvedProvider.models.find((m) => m.is_default) ?? resolvedProvider.models[0];
   }, [resolvedProvider, aiModel]);
+
+  if (!aiEnabled || !open) return null;
+
+  const activeRun = runs.find((r) => r.status === 'running') ?? null;
+  const resolvedStatus = getProviderVisualStatus(
+    resolvedProvider,
+    aiProbeResults[resolvedProviderId],
+    locale,
+  );
   const effectiveModelLabel =
     activeModelOption?.label.replace(/\s*\(配置默认\)|\s*\(默认\)|\s*\(Default\)/gi, '') ||
     aiModel ||

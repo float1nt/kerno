@@ -237,8 +237,10 @@ pub fn upload_asset(
 }
 
 #[tauri::command]
-pub fn detect_agent_providers() -> Vec<AgentProviderInfo> {
-    detect_providers_impl()
+pub async fn detect_agent_providers() -> Result<Vec<AgentProviderInfo>, String> {
+    tauri::async_runtime::spawn_blocking(detect_providers_impl)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
