@@ -34,6 +34,7 @@ import { RowPropertiesPanel } from '../components/database/RowPropertiesPanel';
 import { BlockIcon } from '../components/icons/BlockIcon';
 import { IconPicker } from '../components/icons/IconPicker';
 import { CodeLangPicker } from './CodeLangPicker';
+import { ImageLightbox, type LightboxImage } from './ImageLightbox';
 
 function buildDefaultDatabaseSchemaOps(dbId: string, locale: Locale): MutationOp[] {
   const t = getMessages(locale);
@@ -136,6 +137,7 @@ function InnerBlockNoteEditor({
     language: string;
     selectEl: HTMLSelectElement;
   } | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null);
   const [headings, setHeadings] = useState<Array<{ id: string; level: number; text: string }>>([]);
 
   // 当用户从侧边栏图标选择器直接修改了当前页图标时，同步更新页头图标
@@ -184,11 +186,38 @@ function InnerBlockNoteEditor({
       );
     };
 
+    const handleImageDoubleClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      const imgEl = target?.closest(
+        '.bn-block-content[data-content-type="image"] img, .bn-visual-media',
+      ) as HTMLImageElement | null;
+      if (!imgEl || imgEl.tagName !== 'IMG' || !imgEl.src) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      const blockOuter = imgEl.closest('.bn-block-outer') as HTMLElement | null;
+      const blockId = blockOuter?.getAttribute('data-id');
+      const block = blockId
+        ? (editor.getBlock(blockId) as { props?: { caption?: string; name?: string } } | undefined)
+        : undefined;
+      const caption = block?.props?.caption || imgEl.alt || block?.props?.name || '';
+
+      setLightboxImage({
+        src: imgEl.currentSrc || imgEl.src,
+        caption,
+        naturalWidth: imgEl.naturalWidth || imgEl.clientWidth,
+        naturalHeight: imgEl.naturalHeight || imgEl.clientHeight,
+      });
+    };
+
     surface.addEventListener('mousedown', handleCodeSelectIntercept, true);
     surface.addEventListener('click', handleCodeSelectIntercept, true);
+    surface.addEventListener('dblclick', handleImageDoubleClick, true);
     return () => {
       surface.removeEventListener('mousedown', handleCodeSelectIntercept, true);
       surface.removeEventListener('click', handleCodeSelectIntercept, true);
+      surface.removeEventListener('dblclick', handleImageDoubleClick, true);
     };
   }, [editor]);
 
@@ -763,6 +792,11 @@ function InnerBlockNoteEditor({
             }
           }}
           onClose={() => setCodeLangPicker(null)}
+        />
+
+        <ImageLightbox
+          image={lightboxImage}
+          onClose={() => setLightboxImage(null)}
         />
 
         {/* 双向链接（Backlinks）面板 */}

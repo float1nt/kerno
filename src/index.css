@@ -800,6 +800,12 @@ kbd {
   border-radius: 10px;
   border: 1px solid var(--border);
   box-shadow: var(--shadow-sm);
+  cursor: zoom-in;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+.editor-surface .bn-block-content[data-content-type='image'] img:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-md);
 }
 .editor-surface .bn-inline-content code {
   font-size: 0.88em;
@@ -3837,4 +3843,144 @@ body.is-col-resizing * {
   text-align: center;
   font-size: 12px;
   color: var(--text-muted);
+}
+
+/* ===== Image Lightbox ===== */
+.kerno-lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 320;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: rgba(9, 12, 17, 0.88);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  user-select: none;
+  animation: kerno-lightbox-fade 140ms ease-out;
+}
+@keyframes kerno-lightbox-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.kerno-lightbox-topbar {
+  position: fixed;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: min(92vw, 960px);
+  padding: 6px 8px 6px 14px;
+  border-radius: 999px;
+  background: rgba(24, 27, 34, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  color: #f1f5f9;
+}
+.kerno-lightbox-caption {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #e2e8f0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 44vw;
+}
+.kerno-lightbox-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.kerno-lightbox-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: #cbd5e1;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.kerno-lightbox-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+.kerno-lightbox-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.kerno-lightbox-pct {
+  min-width: 48px;
+  height: 26px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #f8fafc;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+.kerno-lightbox-pct:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+.kerno-lightbox-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: rgba(255, 255, 255, 0.14);
+}
+.kerno-lightbox-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 64px 28px 52px;
+}
+.kerno-lightbox-img {
+  display: block;
+  max-width: none;
+  max-height: none;
+  border-radius: 12px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(15, 23, 42, 0.45);
+  cursor: zoom-in;
+  will-change: transform;
+}
+.kerno-lightbox-img.pannable {
+  cursor: grab;
+}
+.kerno-lightbox-img.dragging {
+  cursor: grabbing;
+}
+.kerno-lightbox-hint {
+  position: fixed;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(24, 27, 34, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #94a3b8;
+  font-size: 11.5px;
+  white-space: nowrap;
+  pointer-events: none;
 }
