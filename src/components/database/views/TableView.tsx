@@ -58,7 +58,7 @@ function getDefaultColWidth(prop: PropertyDef | null): number {
       return Math.min(220, Math.max(128, longestOpt));
     }
     case 'multi_select':
-      return 172;
+      return 204;
     case 'date':
       return 224;
     case 'url':

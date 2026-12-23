@@ -10,7 +10,7 @@ import type {
 import { apiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { useWorkspaceStore } from '../../store/workspaceStore';
-import { KernoSelect } from '../ui/KernoSelect';
+import { KernoMultiSelect, KernoSelect } from '../ui/KernoSelect';
 import { BlockIcon } from '../icons/BlockIcon';
 
 interface PropertyCellProps {
@@ -59,29 +59,16 @@ export function PropertyCell({
 
   if (prop.prop_type === 'multi_select') {
     const opts = prop.config.options ?? [];
-    const selected = new Set(cell?.multi ?? []);
+    const cur = cell?.multi ?? [];
     return (
-      <div className="multi-tags">
-        {opts.map((o) => {
-          const active = selected.has(o.id);
-          return (
-            <button
-              key={o.id}
-              type="button"
-              className={`tag-pill ${active ? 'active' : ''}`}
-              style={active ? { backgroundColor: o.color } : undefined}
-              onClick={() => {
-                const next = new Set(selected);
-                if (active) next.delete(o.id);
-                else next.add(o.id);
-                onCommit({ kind: 'multi_select', val: Array.from(next) });
-              }}
-            >
-              {o.label}
-            </button>
-          );
-        })}
-      </div>
+      <KernoMultiSelect
+        values={cur}
+        options={opts.map((o) => ({ value: o.id, label: o.label, color: o.color }))}
+        placeholder="—"
+        allowClear
+        clearLabel={t.selectClear}
+        onChange={(vals) => onCommit({ kind: 'multi_select', val: vals })}
+      />
     );
   }
 

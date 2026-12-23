@@ -2693,6 +2693,19 @@ body.is-col-resizing * {
 .kerno-select-trigger.variant-pill.is-open {
   background: var(--bg-hover);
 }
+.kerno-select-trigger.kerno-multi-trigger {
+  height: auto;
+  white-space: normal;
+  align-items: center;
+}
+.kerno-multi-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
 
 /* 弹窗表单字段下拉 */
 .kerno-select-trigger.variant-field {
