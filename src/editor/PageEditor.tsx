@@ -33,6 +33,7 @@ import type { BlockSnap, EditorBlockLike } from './treeDiff';
 import { RowPropertiesPanel } from '../components/database/RowPropertiesPanel';
 import { BlockIcon } from '../components/icons/BlockIcon';
 import { IconPicker } from '../components/icons/IconPicker';
+import { CodeLangPicker } from './CodeLangPicker';
 
 function buildDefaultDatabaseSchemaOps(dbId: string, locale: Locale): MutationOp[] {
   const t = getMessages(locale);
@@ -129,6 +130,12 @@ function InnerBlockNoteEditor({
   const [icon, setIcon] = useState(pageMeta.icon || 'icon:file-text');
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
   const iconBtnRef = useRef<HTMLButtonElement | null>(null);
+  const editorSurfaceRef = useRef<HTMLDivElement | null>(null);
+  const [codeLangPicker, setCodeLangPicker] = useState<{
+    blockId: string;
+    language: string;
+    selectEl: HTMLSelectElement;
+  } | null>(null);
   const [headings, setHeadings] = useState<Array<{ id: string; level: number; text: string }>>([]);
 
   // 当用户从侧边栏图标选择器直接修改了当前页图标时，同步更新页头图标
@@ -148,6 +155,42 @@ function InnerBlockNoteEditor({
     },
     resolveFileUrl: async (url: string) => resolveAssetUrl(url),
   });
+
+  // 接管 BlockNote 代码块原生 <select>：解决 macOS WKWebView 下 ProseMirror 抢焦点导致无法切换语言的问题，
+  // 并替换为 Kerno 统一风格的可搜索语言选择器
+  useEffect(() => {
+    const surface = editorSurfaceRef.current;
+    if (!surface) return;
+
+    const handleCodeSelectIntercept = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      const selectEl = target?.closest(
+        '.bn-block-content[data-content-type="codeBlock"] > div > select',
+      ) as HTMLSelectElement | null;
+      if (!selectEl) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (e.type !== 'mousedown') return;
+      const blockOuter = selectEl.closest('.bn-block-outer') as HTMLElement | null;
+      const blockId = blockOuter?.getAttribute('data-id');
+      if (!blockId) return;
+
+      const block = editor.getBlock(blockId) as { props?: { language?: string } } | undefined;
+      const currentLang = block?.props?.language || selectEl.value || 'text';
+      setCodeLangPicker((prev) =>
+        prev?.blockId === blockId ? null : { blockId, language: currentLang, selectEl },
+      );
+    };
+
+    surface.addEventListener('mousedown', handleCodeSelectIntercept, true);
+    surface.addEventListener('click', handleCodeSelectIntercept, true);
+    return () => {
+      surface.removeEventListener('mousedown', handleCodeSelectIntercept, true);
+      surface.removeEventListener('click', handleCodeSelectIntercept, true);
+    };
+  }, [editor]);
 
   // 修复 BlockNote 0.24 在 Safari / macOS WKWebView 下的块拖拽 Bug：
   // WebKit 在 dragstart 阶段调用 dataTransfer.getData('blocknote/html') 恒返回空串，
@@ -681,8 +724,8 @@ function InnerBlockNoteEditor({
         {/* 若当前页为数据库行记录，展示与 Notion 一致的可编辑属性面板 */}
         {parentDb && <RowPropertiesPanel dbId={parentDb.id} rowId={page.id} />}
 
-        {/* 单实例 BlockNote 富文本编辑器（接管 / 与 @ 联想菜单） */}
-        <div className="editor-surface">
+        {/* 单实例 BlockNote 富文本编辑器（接管 / 与 @ 联想菜单 + 自定义代码块语言切换） */}
+        <div ref={editorSurfaceRef} className="editor-surface">
           <BlockNoteView
             editor={editor}
             theme={theme}
@@ -702,6 +745,25 @@ function InnerBlockNoteEditor({
             />
           </BlockNoteView>
         </div>
+
+        <CodeLangPicker
+          open={Boolean(codeLangPicker)}
+          anchorEl={codeLangPicker?.selectEl ?? null}
+          value={codeLangPicker?.language ?? 'text'}
+          onSelect={(nextLang) => {
+            if (!codeLangPicker) return;
+            try {
+              editor.updateBlock(codeLangPicker.blockId, {
+                props: { language: nextLang },
+              } as never);
+              codeLangPicker.selectEl.value = nextLang;
+              controllerRef.current?.markDirty();
+            } catch (err) {
+              console.error('[CodeLangPicker] failed to switch language:', err);
+            }
+          }}
+          onClose={() => setCodeLangPicker(null)}
+        />
 
         {/* 双向链接（Backlinks）面板 */}
         {backlinks.length > 0 && (
