@@ -381,13 +381,35 @@ export interface GcAssetsResult {
 }
 
 export type AgentMode = 'edit' | 'readonly';
+export type AgentProtocol = 'acp' | 'native_jsonl' | 'custom';
+export type AgentAuthState = 'ready' | 'needs_auth' | 'unknown' | 'missing';
+
+export interface AgentModelOption {
+  id: string;
+  label: string;
+  is_default: boolean;
+}
 
 export interface AgentProviderInfo {
   id: string;
   name: string;
+  protocol: AgentProtocol;
   installed: boolean;
   binary_path: string | null;
-  supports_stream_json: boolean;
+  auth_state: AgentAuthState;
+  auth_hint: string | null;
+  default_model: string | null;
+  models: AgentModelOption[];
+  supports_resume: boolean;
+}
+
+export interface AgentProbeResult {
+  provider: string;
+  ok: boolean;
+  auth_required: boolean;
+  protocol: string;
+  latency_ms: number;
+  detail: string;
 }
 
 export interface AgentRunRequest {
@@ -396,6 +418,7 @@ export interface AgentRunRequest {
   custom_command?: string | null;
   prompt: string;
   mode: AgentMode;
+  session_id?: string | null;
   page_id?: string | null;
   db_id?: string | null;
   page_title?: string | null;
@@ -419,11 +442,13 @@ export interface AgentRunChanges {
 
 export interface AgentStreamEvent {
   run_id: string;
-  kind: 'started' | 'text' | 'tool' | 'stderr' | 'finished';
+  kind: 'started' | 'session' | 'text' | 'tool' | 'error' | 'stderr' | 'finished';
   text?: string | null;
   tool?: string | null;
+  session_id?: string | null;
   exit_code?: number | null;
   cancelled?: boolean | null;
+  has_error?: boolean | null;
   changes?: AgentRunChanges | null;
 }
 

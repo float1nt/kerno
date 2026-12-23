@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import {
+  Activity,
   Check,
   Copy,
   HardDrive,
+  Loader2,
   Maximize2,
   Minimize2,
   Moon,
@@ -20,7 +22,11 @@ import { useI18n } from '../i18n';
 import { formatShortcut } from '../utils/platform';
 import { ICON_SIZE } from '../styles/tokens';
 import { useWorkspaceStore } from '../store/workspaceStore';
-import { KernoSelect } from './ui/KernoSelect';
+import {
+  getProviderVisualStatus,
+  protocolBadgeLabel,
+  shortProviderName,
+} from './ai/ModelSelectorPopover';
 
 type SettingsTab = 'appearance' | 'ai' | 'storage' | 'cli';
 
@@ -40,14 +46,12 @@ export function SettingsModal() {
   const toggleFullWidth = useWorkspaceStore((s) => s.toggleFullWidth);
   const aiEnabled = useWorkspaceStore((s) => s.aiEnabled);
   const setAiEnabled = useWorkspaceStore((s) => s.setAiEnabled);
-  const aiProvider = useWorkspaceStore((s) => s.aiProvider);
-  const setAiProvider = useWorkspaceStore((s) => s.setAiProvider);
   const aiMode = useWorkspaceStore((s) => s.aiMode);
   const setAiMode = useWorkspaceStore((s) => s.setAiMode);
-  const aiModel = useWorkspaceStore((s) => s.aiModel);
-  const setAiModel = useWorkspaceStore((s) => s.setAiModel);
   const aiCustomCommand = useWorkspaceStore((s) => s.aiCustomCommand);
   const setAiCustomCommand = useWorkspaceStore((s) => s.setAiCustomCommand);
+  const aiProbeResults = useWorkspaceStore((s) => s.aiProbeResults);
+  const setAiProbeResult = useWorkspaceStore((s) => s.setAiProbeResult);
   const showToast = useWorkspaceStore((s) => s.showToast);
   const { locale, t } = useI18n();
 
@@ -55,6 +59,7 @@ export function SettingsModal() {
   const [info, setInfo] = useState<WorkspaceInfo | null>(null);
   const [cliInfo, setCliInfo] = useState<CliInfo | null>(null);
   const [agentProviders, setAgentProviders] = useState<AgentProviderInfo[]>([]);
+  const [probingId, setProbingId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [cleaning, setCleaning] = useState(false);
 
@@ -101,6 +106,20 @@ export function SettingsModal() {
   }, [open, setOpen]);
 
   if (!open) return null;
+
+  const probeProvider = async (p: AgentProviderInfo) => {
+    if (probingId) return;
+    setProbingId(p.id);
+    try {
+      const res = await apiClient.probeAgentProvider(p.id, p.default_model);
+      setAiProbeResult(p.id, res);
+      showToast(`${shortProviderName(p.id, p.name)}：${res.detail}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setProbingId(null);
+    }
+  };
 
   const runGc = async (graceDays: number) => {
     setCleaning(true);
@@ -310,17 +329,15 @@ export function SettingsModal() {
 
             {activeTab === 'ai' && (
               <>
-                <div className="settings-card">
-                  <div className="settings-row">
-                    <div className="settings-row-info">
-                      <div className="settings-row-title">
-                        {locale === 'zh' ? '版本模式' : 'Edition Mode'}
-                      </div>
-                      <div className="settings-row-desc">
+                <div className="settings-group-card">
+                  <div className="settings-item-row">
+                    <div className="settings-item-info">
+                      <strong>{locale === 'zh' ? '版本模式' : 'Edition Mode'}</strong>
+                      <span>
                         {locale === 'zh'
-                          ? '关闭后立即隐藏全部 AI 入口，恢复纯净轻量版界面'
-                          : 'Disable to hide all AI entry points and run in pure Lite mode'}
-                      </div>
+                          ? `关闭后隐藏全部 AI 入口，恢复轻量纯享界面（快捷键 ${formatShortcut('J')}）`
+                          : `Disable to hide AI entry points and run in Lite mode (${formatShortcut('J')})`}
+                      </span>
                     </div>
                     <div className="lang-segmented">
                       <button
@@ -341,41 +358,14 @@ export function SettingsModal() {
                     </div>
                   </div>
 
-                  <div className="settings-row">
-                    <div className="settings-row-info">
-                      <div className="settings-row-title">
-                        {locale === 'zh' ? '默认外部 AI 引擎' : 'Default External CLI'}
-                      </div>
-                      <div className="settings-row-desc">
+                  <div className="settings-item-row">
+                    <div className="settings-item-info">
+                      <strong>{locale === 'zh' ? '默认执行模式' : 'Default Mode'}</strong>
+                      <span>
                         {locale === 'zh'
-                          ? `快捷键 ${formatShortcut('J')} 唤起 AI 协作抽屉`
-                          : `Press ${formatShortcut('J')} to open AI drawer`}
-                      </div>
-                    </div>
-                    <KernoSelect
-                      variant="inline"
-                      value={aiProvider}
-                      options={[
-                        { value: 'auto', label: locale === 'zh' ? '自动选择首个已安装 CLI' : 'Auto detect' },
-                        ...agentProviders.map((p) => ({
-                          value: p.id,
-                          label: p.installed ? p.name : `${p.name} (${locale === 'zh' ? '未安装' : 'missing'})`,
-                        })),
-                      ]}
-                      onChange={setAiProvider}
-                    />
-                  </div>
-
-                  <div className="settings-row">
-                    <div className="settings-row-info">
-                      <div className="settings-row-title">
-                        {locale === 'zh' ? '默认执行模式' : 'Default Execution Mode'}
-                      </div>
-                      <div className="settings-row-desc">
-                        {locale === 'zh'
-                          ? '直接改库会记录 op_log 水位并支持一键整次撤销'
-                          : 'Auto Edit tracks op_log watermark for 1-click full undo'}
-                      </div>
+                          ? '自动改库会记录 op_log 水位并支持一键整次撤销'
+                          : 'Auto Edit tracks op_log watermark for 1-click undo'}
+                      </span>
                     </div>
                     <div className="lang-segmented">
                       <button
@@ -383,89 +373,98 @@ export function SettingsModal() {
                         className={`lang-seg-btn ${aiMode === 'edit' ? 'active' : ''}`}
                         onClick={() => setAiMode('edit')}
                       >
-                        {locale === 'zh' ? '直接改库' : 'Auto Edit'}
+                        {locale === 'zh' ? '自动改库' : 'Auto Edit'}
                       </button>
                       <button
                         type="button"
                         className={`lang-seg-btn ${aiMode === 'readonly' ? 'active' : ''}`}
                         onClick={() => setAiMode('readonly')}
                       >
-                        {locale === 'zh' ? '只读建议' : 'Read-Only'}
+                        {locale === 'zh' ? '仅建议' : 'Read-Only'}
                       </button>
                     </div>
                   </div>
 
-                  <div className="settings-row">
-                    <div className="settings-row-info">
-                      <div className="settings-row-title">
-                        {locale === 'zh' ? '模型覆盖（可选）' : 'Model Override (optional)'}
-                      </div>
-                      <div className="settings-row-desc">
+                  <div className="settings-item-row">
+                    <div className="settings-item-info">
+                      <strong>{locale === 'zh' ? '自定义 CLI 命令（可选）' : 'Custom CLI Command'}</strong>
+                      <span>
                         {locale === 'zh'
-                          ? '留空则沿用各外部 CLI 自身的默认模型配置'
-                          : 'Leave empty to use each CLI default model'}
-                      </div>
+                          ? '在 AI 面板选择「自定义 CLI」时调用，stdin 传入指令并注入 KERNO_DATA_DIR'
+                          : 'Used when Custom CLI is selected; receives prompt on stdin'}
+                      </span>
                     </div>
                     <input
                       type="text"
                       className="settings-text-input"
-                      placeholder="e.g. sonnet / o3 / gemini-2.5-pro"
-                      value={aiModel}
-                      onChange={(e) => setAiModel(e.target.value)}
+                      placeholder="my-agent --stdin"
+                      value={aiCustomCommand}
+                      onChange={(e) => setAiCustomCommand(e.target.value)}
                     />
                   </div>
-
-                  {aiProvider === 'custom' && (
-                    <div className="settings-row">
-                      <div className="settings-row-info">
-                        <div className="settings-row-title">
-                          {locale === 'zh' ? '自定义 CLI 命令' : 'Custom CLI Command'}
-                        </div>
-                        <div className="settings-row-desc">
-                          {locale === 'zh'
-                            ? 'Kerno 会通过 stdin 传入完整提示词，并注入 KERNO_DATA_DIR 环境变量'
-                            : 'Prompt is passed via stdin with KERNO_DATA_DIR set'}
-                        </div>
-                      </div>
-                      <input
-                        type="text"
-                        className="settings-text-input"
-                        placeholder="my-agent --stdin"
-                        value={aiCustomCommand}
-                        onChange={(e) => setAiCustomCommand(e.target.value)}
-                      />
-                    </div>
-                  )}
                 </div>
 
                 <div className="settings-sub-block">
                   <div className="settings-sub-head">
                     <div className="settings-sub-label">
-                      {locale === 'zh' ? '本机外部 AI CLI 探测状态' : 'Detected Local AI CLIs'}
+                      {locale === 'zh'
+                        ? '本机外部 AI CLI（支持在 AI 面板左下角直接切换引擎与模型）'
+                        : 'Detected Local AI CLIs (switch model directly inside the AI panel)'}
                     </div>
                     <button type="button" className="ghost-btn" onClick={() => void loadInfo()}>
                       <RefreshCw size={12} />
-                      <span>{locale === 'zh' ? '重新探测' : 'Rescan'}</span>
+                      <span>{locale === 'zh' ? '重新扫描' : 'Rescan'}</span>
                     </button>
                   </div>
                   <div className="agent-provider-status-list">
                     {agentProviders
                       .filter((p) => p.id !== 'custom')
-                      .map((p) => (
-                        <div key={p.id} className="agent-provider-status-row">
-                          <span
-                            className={`agent-provider-dot ${p.installed ? 'ok' : 'missing'}`}
-                          />
-                          <strong>{p.name}</strong>
-                          <span className="agent-provider-path">
-                            {p.installed
-                              ? p.binary_path
-                              : locale === 'zh'
-                                ? '未在 PATH 中检测到'
-                                : 'Not found in PATH'}
-                          </span>
-                        </div>
-                      ))}
+                      .map((p) => {
+                        const status = getProviderVisualStatus(p, aiProbeResults[p.id], locale);
+                        const proto = protocolBadgeLabel(p.protocol);
+                        return (
+                          <div key={p.id} className="agent-provider-status-card">
+                            <div className="agent-provider-status-row">
+                              <span className={`agent-status-dot is-${status.tone}`} />
+                              <strong>{p.name}</strong>
+                              {proto && <span className="agent-proto-pill">{proto}</span>}
+                              <span className={`agent-state-text is-${status.tone}`}>
+                                {status.label}
+                              </span>
+                              {p.installed && (
+                                <button
+                                  type="button"
+                                  className="agent-probe-btn"
+                                  disabled={Boolean(probingId)}
+                                  onClick={() => void probeProvider(p)}
+                                >
+                                  {probingId === p.id ? (
+                                    <Loader2 size={11} className="spin" />
+                                  ) : (
+                                    <Activity size={11} />
+                                  )}
+                                  <span>{locale === 'zh' ? '实测' : 'Test'}</span>
+                                </button>
+                              )}
+                            </div>
+                            <div className="agent-provider-status-meta">
+                              <span>
+                                {status.detail ||
+                                  (p.installed
+                                    ? p.binary_path
+                                    : locale === 'zh'
+                                      ? '未在 PATH 中检测到'
+                                      : 'Not found in PATH')}
+                              </span>
+                              {p.installed && p.default_model && (
+                                <code className="agent-provider-model-chip">
+                                  {p.default_model}
+                                </code>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
                   </div>
                 </div>
               </>

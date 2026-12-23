@@ -2,18 +2,18 @@ use serde_json::Value;
 use tauri::{ipc::InvokeBody, State};
 
 use crate::agent_runner::{
-    append_markdown_draft, detect_agent_providers as detect_providers_impl, spawn_agent_run,
-    undo_agent_run_txs, AgentManager,
+    append_markdown_draft, detect_agent_providers as detect_providers_impl,
+    probe_agent_provider as probe_provider_impl, spawn_agent_run, undo_agent_run_txs, AgentManager,
 };
 use crate::assets::{gc_assets as run_gc_assets, get_workspace_info as query_workspace_info, save_asset};
 use crate::db::AppState;
 use crate::markdown_io::{export_markdown_directory as run_export_md, import_markdown_files as run_import_md};
 use crate::models::{
-    AgentProviderInfo, AgentRunRequest, ApplyOpsResult, BoardQueryResult, BoardQuerySpec, CliInfo,
-    DatabaseRowOption, GcAssetsResult, InsertDraftResult, MarkdownExportResult,
-    MarkdownImportAsset, MarkdownImportFile, MarkdownImportResult, MutationOp, NavItem, PageBundle,
-    SearchHit, TrashItem, UndoAgentRunResult, UploadAssetResult, ViewQueryResult, ViewQuerySpec,
-    WorkspaceInfo,
+    AgentProbeResult, AgentProviderInfo, AgentRunRequest, ApplyOpsResult, BoardQueryResult,
+    BoardQuerySpec, CliInfo, DatabaseRowOption, GcAssetsResult, InsertDraftResult,
+    MarkdownExportResult, MarkdownImportAsset, MarkdownImportFile, MarkdownImportResult,
+    MutationOp, NavItem, PageBundle, SearchHit, TrashItem, UndoAgentRunResult, UploadAssetResult,
+    ViewQueryResult, ViewQuerySpec, WorkspaceInfo,
 };
 use crate::mutation_engine::{apply_ops as exec_apply_ops, undo_tx as exec_undo_tx};
 use crate::query_compiler::{execute_board_view_query, execute_two_stage_view_query};
@@ -239,6 +239,16 @@ pub fn upload_asset(
 #[tauri::command]
 pub fn detect_agent_providers() -> Vec<AgentProviderInfo> {
     detect_providers_impl()
+}
+
+#[tauri::command]
+pub async fn probe_agent_provider(
+    provider: String,
+    model: Option<String>,
+) -> Result<AgentProbeResult, String> {
+    tauri::async_runtime::spawn_blocking(move || probe_provider_impl(&provider, model.as_deref()))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

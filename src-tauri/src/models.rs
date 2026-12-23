@@ -441,12 +441,34 @@ pub struct ExternalChangePayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentModelOption {
+    pub id: String,
+    pub label: String,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentProviderInfo {
     pub id: String,
     pub name: String,
+    pub protocol: String, // "acp" | "native_jsonl" | "custom"
     pub installed: bool,
     pub binary_path: Option<String>,
-    pub supports_stream_json: bool,
+    pub auth_state: String, // "ready" | "needs_auth" | "unknown" | "missing"
+    pub auth_hint: Option<String>,
+    pub default_model: Option<String>,
+    pub models: Vec<AgentModelOption>,
+    pub supports_resume: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentProbeResult {
+    pub provider: String,
+    pub ok: bool,
+    pub auth_required: bool,
+    pub protocol: String,
+    pub latency_ms: u64,
+    pub detail: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -456,6 +478,7 @@ pub struct AgentRunRequest {
     pub custom_command: Option<String>,
     pub prompt: String,
     pub mode: String, // "edit" | "readonly"
+    pub session_id: Option<String>,
     pub page_id: Option<String>,
     pub db_id: Option<String>,
     pub page_title: Option<String>,
@@ -482,11 +505,13 @@ pub struct AgentRunChanges {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentStreamEvent {
     pub run_id: String,
-    pub kind: String, // "started" | "text" | "tool" | "stderr" | "finished"
+    pub kind: String, // "started" | "session" | "text" | "tool" | "error" | "stderr" | "finished"
     pub text: Option<String>,
     pub tool: Option<String>,
+    pub session_id: Option<String>,
     pub exit_code: Option<i32>,
     pub cancelled: Option<bool>,
+    pub has_error: Option<bool>,
     pub changes: Option<AgentRunChanges>,
 }
 

@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
+  AgentProbeResult,
   AgentProviderInfo,
   AgentRunRequest,
   ApplyOpsResult,
@@ -193,6 +194,16 @@ export const apiClient = {
   detectAgentProviders(): Promise<AgentProviderInfo[]> {
     if (isTauriRuntime()) return invoke<AgentProviderInfo[]>('detect_agent_providers');
     return Promise.resolve([]);
+  },
+
+  probeAgentProvider(provider: string, model?: string | null): Promise<AgentProbeResult> {
+    if (isTauriRuntime()) {
+      return invoke<AgentProbeResult>('probe_agent_provider', {
+        provider,
+        model: model ?? null,
+      });
+    }
+    return Promise.reject(new Error('仅在桌面原生版可用'));
   },
 
   startAgentRun(req: AgentRunRequest): Promise<string> {

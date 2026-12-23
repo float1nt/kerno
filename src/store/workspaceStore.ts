@@ -3,6 +3,7 @@ import { v7 as uuidv7 } from 'uuid';
 import { generateKeyBetween, generateNKeysBetween } from 'fractional-indexing';
 import type {
   AgentMode,
+  AgentProbeResult,
   ExternalChangePayload,
   NavItem,
   TrashItem,
@@ -97,6 +98,7 @@ interface WorkspaceState {
   aiCustomCommand: string;
   aiSelectedText: string;
   aiWorkingDirs: Record<string, string>;
+  aiProbeResults: Record<string, AgentProbeResult>;
   saveStatus: SaveStatus;
   lastOpCount: number;
   toastMessage: string | null;
@@ -132,9 +134,11 @@ interface WorkspaceState {
   setAiProvider: (provider: string) => void;
   setAiMode: (mode: AgentMode) => void;
   setAiModel: (model: string) => void;
+  selectAiProviderAndModel: (provider: string, model: string) => void;
   setAiCustomCommand: (cmd: string) => void;
   setAiSelectedText: (text: string) => void;
   setAiWorkingDir: (targetId: string, dir: string) => void;
+  setAiProbeResult: (provider: string, res: AgentProbeResult) => void;
   setSaveStatus: (status: SaveStatus, opCount?: number) => void;
   bumpDbVersion: (dbId: string) => void;
   showToast: (msg: string) => void;
@@ -179,6 +183,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return {};
     }
   })(),
+  aiProbeResults: {},
   saveStatus: 'saved',
   lastOpCount: 0,
   toastMessage: null,
@@ -776,6 +781,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({ aiModel: model });
   },
 
+  selectAiProviderAndModel(provider, model) {
+    try {
+      localStorage.setItem('kerno:aiProvider', provider);
+      localStorage.setItem('kerno:aiModel', model);
+    } catch {}
+    set({ aiProvider: provider, aiModel: model });
+  },
+
   setAiCustomCommand(cmd) {
     try {
       localStorage.setItem('kerno:aiCustomCommand', cmd);
@@ -797,6 +810,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       } catch {}
       return { aiWorkingDirs: next };
     });
+  },
+
+  setAiProbeResult(provider, res) {
+    set((s) => ({
+      aiProbeResults: {
+        ...s.aiProbeResults,
+        [provider]: res,
+      },
+    }));
   },
 
   setSaveStatus(status, opCount) {

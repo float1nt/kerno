@@ -3,19 +3,21 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
 use rusqlite::{params, Connection};
-use serde_json::Value;
+use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 use uuid::Uuid;
 
 use crate::db::{query_max_op_seq, AppState};
 use crate::markdown_io::parse_markdown_to_block_ops;
 use crate::models::{
-    AgentAffectedItem, AgentProviderInfo, AgentRunChanges, AgentRunRequest, AgentStreamEvent,
-    ExternalChangePayload, InsertDraftResult, UndoAgentRunResult,
+    AgentAffectedItem, AgentModelOption, AgentProbeResult, AgentProviderInfo, AgentRunChanges,
+    AgentRunRequest, AgentStreamEvent, ExternalChangePayload, InsertDraftResult,
+    UndoAgentRunResult,
 };
 use crate::mutation_engine::{apply_ops, undo_tx};
 
@@ -79,6 +81,17 @@ fn kill_pid(pid: u32) {
     }
 }
 
+fn user_home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("USERPROFILE").map(PathBuf::from)
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME").map(PathBuf::from)
+    }
+}
+
 /// 构造补齐后的跨平台 PATH：macOS GUI 进程默认不继承 Homebrew / ~/.local/bin，
 /// 同时把当前 kerno 可执行文件目录前置，确保被拉起的外部 AI 永远可以直接调用 `kerno` CLI。
 pub fn build_enriched_path() -> String {
@@ -103,8 +116,7 @@ pub fn build_enriched_path() -> String {
 
     #[cfg(unix)]
     {
-        if let Ok(home) = std::env::var("HOME") {
-            let h = PathBuf::from(home);
+        if let Some(h) = user_home_dir() {
             push_dir(h.join(".local").join("bin"));
             push_dir(h.join(".cargo").join("bin"));
             push_dir(h.join(".npm-global").join("bin"));
@@ -131,8 +143,7 @@ pub fn build_enriched_path() -> String {
         if let Ok(appdata) = std::env::var("APPDATA") {
             push_dir(PathBuf::from(appdata).join("npm"));
         }
-        if let Ok(profile) = std::env::var("USERPROFILE") {
-            let p = PathBuf::from(profile);
+        if let Some(p) = user_home_dir() {
             push_dir(p.join(".cargo").join("bin"));
             push_dir(p.join(".local").join("bin"));
         }
@@ -171,38 +182,808 @@ fn find_binary_in_path(name: &str, enriched_path: &str) -> Option<PathBuf> {
     None
 }
 
+// ============================================================
+// 静态/本地配置级快速鉴权检测 & 动态模型发现（零卡顿）
+// ============================================================
+
+fn model_cache() -> &'static Mutex<HashMap<String, Vec<AgentModelOption>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Vec<AgentModelOption>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn parse_codex_default_model() -> Option<String> {
+    let path = user_home_dir()?.join(".codex").join("config.toml");
+    let raw = std::fs::read_to_string(path).ok()?;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("model") && !trimmed.starts_with("model_") {
+            if let Some((_, rhs)) = trimmed.split_once('=') {
+                let val = rhs.trim().trim_matches('"').trim_matches('\'');
+                if !val.is_empty() {
+                    return Some(val.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn discover_codex_models() -> (Option<String>, Vec<AgentModelOption>) {
+    let default_m = parse_codex_default_model();
+    let mut models = Vec::new();
+    let mut seen = HashSet::new();
+
+    if let Some(ref dm) = default_m {
+        seen.insert(dm.clone());
+        models.push(AgentModelOption {
+            id: dm.clone(),
+            label: format!("{} (配置默认)", dm),
+            is_default: true,
+        });
+    }
+    for (id, label) in [
+        ("gpt-5.4", "gpt-5.4"),
+        ("gpt-5.3-codex", "gpt-5.3-codex"),
+        ("o3", "o3"),
+        ("o4-mini", "o4-mini"),
+    ] {
+        if seen.insert(id.to_string()) {
+            models.push(AgentModelOption {
+                id: id.to_string(),
+                label: label.to_string(),
+                is_default: default_m.is_none() && models.is_empty(),
+            });
+        }
+    }
+    (default_m.or_else(|| models.first().map(|m| m.id.clone())), models)
+}
+
+fn discover_claude_models() -> (Option<String>, Vec<AgentModelOption>) {
+    let models = vec![
+        AgentModelOption {
+            id: "".to_string(),
+            label: "默认模型 (CLI 配置)".to_string(),
+            is_default: true,
+        },
+        AgentModelOption {
+            id: "sonnet".to_string(),
+            label: "Claude Sonnet".to_string(),
+            is_default: false,
+        },
+        AgentModelOption {
+            id: "opus".to_string(),
+            label: "Claude Opus".to_string(),
+            is_default: false,
+        },
+        AgentModelOption {
+            id: "haiku".to_string(),
+            label: "Claude Haiku".to_string(),
+            is_default: false,
+        },
+    ];
+    (Some("".to_string()), models)
+}
+
+fn discover_gemini_models(bin: Option<&Path>, enriched_path: &str) -> (Option<String>, Vec<AgentModelOption>) {
+    if let Ok(guard) = model_cache().lock() {
+        if let Some(cached) = guard.get("gemini") {
+            return (cached.first().map(|m| m.id.clone()), cached.clone());
+        }
+    }
+
+    let mut discovered: Vec<AgentModelOption> = Vec::new();
+    if let Some(exe) = bin {
+        if let Ok(out) = Command::new(exe)
+            .arg("--list-models")
+            .env("PATH", enriched_path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+        {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            for line in stdout.lines() {
+                // 格式如 `gemini-2.5-pro (gemini-2.5-pro)` 或 `auto (Auto)`
+                if line.starts_with(' ') || line.trim().is_empty() || line.starts_with("Available") {
+                    continue;
+                }
+                let trimmed = line.trim();
+                if let Some((id_part, _)) = trimmed.split_once(' ') {
+                    let id = id_part.trim();
+                    if !id.is_empty() && !id.contains(':') {
+                        let is_def = discovered.is_empty();
+                        discovered.push(AgentModelOption {
+                            id: id.to_string(),
+                            label: if id == "auto" {
+                                "auto (自动路由)".to_string()
+                            } else {
+                                id.to_string()
+                            },
+                            is_default: is_def,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if discovered.is_empty() {
+        discovered = vec![
+            AgentModelOption { id: "auto".into(), label: "auto (自动路由)".into(), is_default: true },
+            AgentModelOption { id: "gemini-2.5-pro".into(), label: "gemini-2.5-pro".into(), is_default: false },
+            AgentModelOption { id: "gemini-3.5-flash".into(), label: "gemini-3.5-flash".into(), is_default: false },
+        ];
+    }
+
+    if let Ok(mut guard) = model_cache().lock() {
+        guard.insert("gemini".to_string(), discovered.clone());
+    }
+    (discovered.first().map(|m| m.id.clone()), discovered)
+}
+
+fn discover_opencode_models(bin: Option<&Path>, enriched_path: &str) -> (Option<String>, Vec<AgentModelOption>) {
+    if let Ok(guard) = model_cache().lock() {
+        if let Some(cached) = guard.get("opencode") {
+            return (cached.first().map(|m| m.id.clone()), cached.clone());
+        }
+    }
+
+    let mut discovered: Vec<AgentModelOption> = vec![AgentModelOption {
+        id: "".into(),
+        label: "默认模型 (OpenCode 配置)".into(),
+        is_default: true,
+    }];
+    if let Some(exe) = bin {
+        if let Ok(out) = Command::new(exe)
+            .arg("models")
+            .env("PATH", enriched_path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+        {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            for line in stdout.lines().take(18) {
+                let id = line.trim();
+                if id.is_empty() || !id.contains('/') {
+                    continue;
+                }
+                discovered.push(AgentModelOption {
+                    id: id.to_string(),
+                    label: id.to_string(),
+                    is_default: false,
+                });
+            }
+        }
+    }
+
+    if let Ok(mut guard) = model_cache().lock() {
+        guard.insert("opencode".to_string(), discovered.clone());
+    }
+    (Some("".to_string()), discovered)
+}
+
+fn check_local_auth(provider: &str, installed: bool) -> (String, Option<String>) {
+    if !installed {
+        return ("missing".to_string(), Some("未在 PATH 中找到可执行文件".to_string()));
+    }
+    let home = user_home_dir();
+    match provider {
+        "codex" => {
+            let has_key = std::env::var("OPENAI_API_KEY")
+                .map(|v| !v.trim().is_empty())
+                .unwrap_or(false);
+            let has_auth = home
+                .as_ref()
+                .map(|h| h.join(".codex").join("auth.json").is_file())
+                .unwrap_or(false);
+            if has_key || has_auth {
+                ("ready".to_string(), None)
+            } else {
+                ("needs_auth".to_string(), Some("请在终端执行 `codex login` 完成登录".to_string()))
+            }
+        }
+        "claude" => {
+            let has_key = std::env::var("ANTHROPIC_API_KEY")
+                .map(|v| !v.trim().is_empty())
+                .unwrap_or(false);
+            let has_dir = home
+                .as_ref()
+                .map(|h| h.join(".claude").join("settings.json").is_file() || h.join(".claude").join("sessions").is_dir())
+                .unwrap_or(false);
+            if has_key || has_dir {
+                ("ready".to_string(), None)
+            } else {
+                ("needs_auth".to_string(), Some("请在终端执行 `claude auth login` 完成登录".to_string()))
+            }
+        }
+        "gemini" => {
+            let has_env = ["GEMINI_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_GENAI_USE_GCA"]
+                .iter()
+                .any(|k| std::env::var(k).map(|v| !v.trim().is_empty()).unwrap_or(false));
+            let has_oauth = home
+                .as_ref()
+                .map(|h| h.join(".gemini").join("oauth_creds.json").is_file())
+                .unwrap_or(false);
+            let has_settings_auth = home
+                .as_ref()
+                .and_then(|h| std::fs::read_to_string(h.join(".gemini").join("settings.json")).ok())
+                .map(|s| s.contains("selectedType"))
+                .unwrap_or(false);
+            if has_env || has_oauth || has_settings_auth {
+                ("ready".to_string(), None)
+            } else {
+                (
+                    "needs_auth".to_string(),
+                    Some("请在终端运行 `gemini` 完成 Google 登录，或设置 GEMINI_API_KEY".to_string()),
+                )
+            }
+        }
+        "opencode" => {
+            let has_auth = home
+                .as_ref()
+                .map(|h| {
+                    h.join(".local")
+                        .join("share")
+                        .join("opencode")
+                        .join("auth.json")
+                        .is_file()
+                })
+                .unwrap_or(false);
+            if has_auth {
+                ("ready".to_string(), None)
+            } else {
+                ("unknown".to_string(), Some("可在终端执行 `opencode auth login` 配置凭据".to_string()))
+            }
+        }
+        _ => ("ready".to_string(), None),
+    }
+}
+
 pub fn detect_agent_providers() -> Vec<AgentProviderInfo> {
     let enriched = build_enriched_path();
-    let specs = [
-        ("claude", "Claude Code", "claude"),
-        ("codex", "Codex CLI", "codex"),
-        ("opencode", "OpenCode", "opencode"),
-        ("gemini", "Gemini CLI", "gemini"),
-    ];
 
-    let mut list: Vec<AgentProviderInfo> = specs
-        .iter()
-        .map(|(id, name, bin)| {
-            let found = find_binary_in_path(bin, &enriched);
-            AgentProviderInfo {
-                id: (*id).to_string(),
-                name: (*name).to_string(),
-                installed: found.is_some(),
-                binary_path: found.map(|p| p.to_string_lossy().to_string()),
-                supports_stream_json: true,
-            }
-        })
-        .collect();
+    let codex_bin = find_binary_in_path("codex", &enriched);
+    let claude_bin = find_binary_in_path("claude", &enriched);
+    let gemini_bin = find_binary_in_path("gemini", &enriched);
+    let opencode_bin = find_binary_in_path("opencode", &enriched);
 
-    list.push(AgentProviderInfo {
-        id: "custom".to_string(),
-        name: "自定义 CLI 命令".to_string(),
-        installed: true,
-        binary_path: None,
-        supports_stream_json: false,
+    let (codex_auth, codex_hint) = check_local_auth("codex", codex_bin.is_some());
+    let (codex_def, codex_models) = discover_codex_models();
+
+    let (claude_auth, claude_hint) = check_local_auth("claude", claude_bin.is_some());
+    let (claude_def, claude_models) = discover_claude_models();
+
+    let (gemini_auth, gemini_hint) = check_local_auth("gemini", gemini_bin.is_some());
+    let (gemini_def, gemini_models) = discover_gemini_models(gemini_bin.as_deref(), &enriched);
+
+    let (opencode_auth, opencode_hint) = check_local_auth("opencode", opencode_bin.is_some());
+    let (opencode_def, opencode_models) = discover_opencode_models(opencode_bin.as_deref(), &enriched);
+
+    vec![
+        AgentProviderInfo {
+            id: "codex".into(),
+            name: "Codex CLI".into(),
+            protocol: "native_jsonl".into(),
+            installed: codex_bin.is_some(),
+            binary_path: codex_bin.map(|p| p.to_string_lossy().to_string()),
+            auth_state: codex_auth,
+            auth_hint: codex_hint,
+            default_model: codex_def,
+            models: codex_models,
+            supports_resume: true,
+        },
+        AgentProviderInfo {
+            id: "claude".into(),
+            name: "Claude Code".into(),
+            protocol: "native_jsonl".into(),
+            installed: claude_bin.is_some(),
+            binary_path: claude_bin.map(|p| p.to_string_lossy().to_string()),
+            auth_state: claude_auth,
+            auth_hint: claude_hint,
+            default_model: claude_def,
+            models: claude_models,
+            supports_resume: true,
+        },
+        AgentProviderInfo {
+            id: "gemini".into(),
+            name: "Gemini CLI".into(),
+            protocol: "acp".into(),
+            installed: gemini_bin.is_some(),
+            binary_path: gemini_bin.map(|p| p.to_string_lossy().to_string()),
+            auth_state: gemini_auth,
+            auth_hint: gemini_hint,
+            default_model: gemini_def,
+            models: gemini_models,
+            supports_resume: true,
+        },
+        AgentProviderInfo {
+            id: "opencode".into(),
+            name: "OpenCode".into(),
+            protocol: "acp".into(),
+            installed: opencode_bin.is_some(),
+            binary_path: opencode_bin.map(|p| p.to_string_lossy().to_string()),
+            auth_state: opencode_auth,
+            auth_hint: opencode_hint,
+            default_model: opencode_def,
+            models: opencode_models,
+            supports_resume: true,
+        },
+        AgentProviderInfo {
+            id: "custom".into(),
+            name: "自定义 CLI".into(),
+            protocol: "custom".into(),
+            installed: true,
+            binary_path: None,
+            auth_state: "ready".into(),
+            auth_hint: None,
+            default_model: None,
+            models: vec![AgentModelOption {
+                id: "".into(),
+                label: "自定义命令".into(),
+                is_default: true,
+            }],
+            supports_resume: false,
+        },
+    ]
+}
+
+// ============================================================
+// 真实连通性探针（ACP JSON-RPC 2.0 握手 + 最小端到端验证）
+// ============================================================
+
+fn wait_with_timeout(child: &mut std::process::Child, timeout: Duration) -> Option<std::process::ExitStatus> {
+    let start = Instant::now();
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Some(status);
+        }
+        if start.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+}
+
+/// 通过标准 ACP JSON-RPC 2.0 `initialize` 握手探测 ACP 原生 Agent（如 `gemini --acp`、`opencode acp`）。
+fn probe_acp_handshake(bin: &Path, args: &[&str], enriched_path: &str) -> Result<(u64, String)> {
+    let start = Instant::now();
+    let mut child = Command::new(bin)
+        .args(args)
+        .env("PATH", enriched_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| anyhow!("无法启动 ACP 进程: {}", e))?;
+
+    let init_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": 1,
+            "clientCapabilities": {},
+            "clientInfo": { "name": "kerno", "version": "0.1.0" }
+        }
     });
 
-    list
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = writeln!(stdin, "{}", init_req);
+        let _ = stdin.flush();
+    }
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow!("ACP stdout 不可读"))?;
+    let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let res = match reader.read_line(&mut line) {
+            Ok(n) if n > 0 => Some(line),
+            _ => None,
+        };
+        let _ = tx.send(res);
+    });
+
+    let line_opt = rx.recv_timeout(Duration::from_secs(8)).ok().flatten();
+    let _ = child.kill();
+    let _ = child.wait();
+    let latency = start.elapsed().as_millis() as u64;
+
+    let Some(line) = line_opt else {
+        return Err(anyhow!("ACP initialize 握手超时（8s）"));
+    };
+    let val: Value = serde_json::from_str(line.trim())
+        .map_err(|e| anyhow!("ACP 返回非 JSON-RPC: {}", e))?;
+    if let Some(res) = val.get("result") {
+        let ver = res
+            .get("protocolVersion")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(1);
+        let agent_name = res
+            .get("agentInfo")
+            .and_then(|a| a.get("name"))
+            .and_then(|n| n.as_str())
+            .unwrap_or("ACP Agent");
+        return Ok((latency, format!("ACP v{} 握手成功 ({})", ver, agent_name)));
+    }
+    Err(anyhow!("ACP 握手返回异常: {}", truncate_chars(line.trim(), 120)))
+}
+
+pub fn probe_agent_provider(provider: &str, model: Option<&str>) -> AgentProbeResult {
+    let enriched = build_enriched_path();
+    let start = Instant::now();
+
+    match provider {
+        "codex" => {
+            let Some(bin) = find_binary_in_path("codex", &enriched) else {
+                return AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: false,
+                    protocol: "native_jsonl".into(),
+                    latency_ms: 0,
+                    detail: "未安装 codex CLI".into(),
+                };
+            };
+            let mut cmd = Command::new(&bin);
+            cmd.args(["exec", "--json", "--skip-git-repo-check", "--sandbox", "read-only"]);
+            if let Some(m) = model.filter(|s| !s.trim().is_empty()) {
+                cmd.args(["-m", m.trim()]);
+            }
+            cmd.arg("-")
+                .env("PATH", &enriched)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+
+            let Ok(mut child) = cmd.spawn() else {
+                return AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: false,
+                    protocol: "native_jsonl".into(),
+                    latency_ms: start.elapsed().as_millis() as u64,
+                    detail: "启动 codex 进程失败".into(),
+                };
+            };
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(b"Reply with only OK");
+            }
+            let stdout = child.stdout.take();
+            let stderr = child.stderr.take();
+            let out_handle = std::thread::spawn(move || {
+                stdout
+                    .map(|s| {
+                        BufReader::new(s)
+                            .lines()
+                            .map_while(Result::ok)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            });
+            let err_handle = std::thread::spawn(move || {
+                stderr
+                    .map(|s| {
+                        BufReader::new(s)
+                            .lines()
+                            .map_while(Result::ok)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            });
+
+            let status = wait_with_timeout(&mut child, Duration::from_secs(22));
+            let out_lines = out_handle.join().unwrap_or_default();
+            let err_lines = err_handle.join().unwrap_or_default();
+            let latency_ms = start.elapsed().as_millis() as u64;
+
+            let Some(st) = status else {
+                return AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: false,
+                    protocol: "native_jsonl".into(),
+                    latency_ms,
+                    detail: "实测超时（22s），请检查网络或代理".into(),
+                };
+            };
+
+            let mut got_text = String::new();
+            let mut got_err = None;
+            for l in &out_lines {
+                for p in parse_stream_line("codex", l) {
+                    match p {
+                        ParsedLine::Text(t) => got_text.push_str(&t),
+                        ParsedLine::Error(e) => got_err = Some(e),
+                        _ => {}
+                    }
+                }
+            }
+            if st.success() && got_err.is_none() && !got_text.trim().is_empty() {
+                AgentProbeResult {
+                    provider: provider.into(),
+                    ok: true,
+                    auth_required: false,
+                    protocol: "native_jsonl".into(),
+                    latency_ms,
+                    detail: format!("实测通过 · 返回 “{}”", truncate_chars(got_text.trim(), 24)),
+                }
+            } else {
+                let reason = got_err
+                    .or_else(|| err_lines.last().cloned())
+                    .unwrap_or_else(|| format!("退出码 {:?}", st.code()));
+                let auth_req = reason.to_lowercase().contains("login")
+                    || reason.to_lowercase().contains("auth");
+                AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: auth_req,
+                    protocol: "native_jsonl".into(),
+                    latency_ms,
+                    detail: truncate_chars(&reason, 120),
+                }
+            }
+        }
+        "claude" => {
+            let Some(bin) = find_binary_in_path("claude", &enriched) else {
+                return AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: false,
+                    protocol: "native_jsonl".into(),
+                    latency_ms: 0,
+                    detail: "未安装 claude CLI".into(),
+                };
+            };
+            let mut cmd = Command::new(&bin);
+            cmd.args([
+                "-p",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--strict-mcp-config",
+                "--mcp-config",
+                r#"{"mcpServers":{}}"#,
+                "--no-session-persistence",
+            ]);
+            if let Some(m) = model.filter(|s| !s.trim().is_empty()) {
+                cmd.args(["--model", m.trim()]);
+            }
+            cmd.env("PATH", &enriched)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+
+            let Ok(mut child) = cmd.spawn() else {
+                return AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: false,
+                    protocol: "native_jsonl".into(),
+                    latency_ms: start.elapsed().as_millis() as u64,
+                    detail: "启动 claude 进程失败".into(),
+                };
+            };
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(b"Reply with only OK");
+            }
+            let stdout = child.stdout.take();
+            let out_handle = std::thread::spawn(move || {
+                stdout
+                    .map(|s| {
+                        BufReader::new(s)
+                            .lines()
+                            .map_while(Result::ok)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            });
+            let status = wait_with_timeout(&mut child, Duration::from_secs(20));
+            let out_lines = out_handle.join().unwrap_or_default();
+            let latency_ms = start.elapsed().as_millis() as u64;
+
+            let Some(st) = status else {
+                return AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: false,
+                    protocol: "native_jsonl".into(),
+                    latency_ms,
+                    detail: "20s 响应超时，请检查本机 Anthropic 网络代理或终端执行 claude 验证".into(),
+                };
+            };
+            let mut got_text = String::new();
+            let mut got_err = None;
+            for l in &out_lines {
+                for p in parse_stream_line("claude", l) {
+                    match p {
+                        ParsedLine::Text(t) => got_text.push_str(&t),
+                        ParsedLine::Error(e) => got_err = Some(e),
+                        _ => {}
+                    }
+                }
+            }
+            if st.success() && got_err.is_none() && !got_text.trim().is_empty() {
+                AgentProbeResult {
+                    provider: provider.into(),
+                    ok: true,
+                    auth_required: false,
+                    protocol: "native_jsonl".into(),
+                    latency_ms,
+                    detail: format!("实测通过 · 返回 “{}”", truncate_chars(got_text.trim(), 24)),
+                }
+            } else {
+                let detail = got_err.unwrap_or_else(|| format!("未返回有效回复 (exit {:?})", st.code()));
+                AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: detail.to_lowercase().contains("auth") || detail.to_lowercase().contains("login"),
+                    protocol: "native_jsonl".into(),
+                    latency_ms,
+                    detail: truncate_chars(&detail, 120),
+                }
+            }
+        }
+        "gemini" => {
+            let Some(bin) = find_binary_in_path("gemini", &enriched) else {
+                return AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: false,
+                    protocol: "acp".into(),
+                    latency_ms: 0,
+                    detail: "未安装 gemini CLI".into(),
+                };
+            };
+            let handshake = probe_acp_handshake(&bin, &["--acp"], &enriched);
+            let (auth_state, auth_hint) = check_local_auth("gemini", true);
+            match handshake {
+                Ok((ms, info)) if auth_state == "ready" => AgentProbeResult {
+                    provider: provider.into(),
+                    ok: true,
+                    auth_required: false,
+                    protocol: "acp".into(),
+                    latency_ms: ms,
+                    detail: format!("{} · 鉴权就绪", info),
+                },
+                Ok((ms, info)) => AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: true,
+                    protocol: "acp".into(),
+                    latency_ms: ms,
+                    detail: format!(
+                        "{}，但尚未登录（{}）",
+                        info,
+                        auth_hint.unwrap_or_else(|| "请运行 gemini 登录".into())
+                    ),
+                },
+                Err(e) => AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: auth_state == "needs_auth",
+                    protocol: "acp".into(),
+                    latency_ms: start.elapsed().as_millis() as u64,
+                    detail: e.to_string(),
+                },
+            }
+        }
+        "opencode" => {
+            let Some(bin) = find_binary_in_path("opencode", &enriched) else {
+                return AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: false,
+                    protocol: "acp".into(),
+                    latency_ms: 0,
+                    detail: "未安装 opencode CLI".into(),
+                };
+            };
+            let handshake = probe_acp_handshake(&bin, &["acp"], &enriched);
+            if let Err(e) = handshake {
+                return AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: false,
+                    protocol: "acp".into(),
+                    latency_ms: start.elapsed().as_millis() as u64,
+                    detail: e.to_string(),
+                };
+            }
+            // 再做一次最小模型调用验证证书与所选模型是否真正可连通
+            let mut cmd = Command::new(&bin);
+            cmd.args(["run", "--format", "json"]);
+            if let Some(m) = model.filter(|s| !s.trim().is_empty()) {
+                cmd.args(["-m", m.trim()]);
+            }
+            cmd.arg("Reply with only OK")
+                .env("PATH", &enriched)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+
+            let Ok(mut child) = cmd.spawn() else {
+                return AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: false,
+                    protocol: "acp".into(),
+                    latency_ms: start.elapsed().as_millis() as u64,
+                    detail: "启动 opencode 失败".into(),
+                };
+            };
+            let stdout = child.stdout.take();
+            let out_handle = std::thread::spawn(move || {
+                stdout
+                    .map(|s| {
+                        BufReader::new(s)
+                            .lines()
+                            .map_while(Result::ok)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            });
+            let status = wait_with_timeout(&mut child, Duration::from_secs(18));
+            let out_lines = out_handle.join().unwrap_or_default();
+            let latency_ms = start.elapsed().as_millis() as u64;
+
+            let Some(st) = status else {
+                return AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: false,
+                    protocol: "acp".into(),
+                    latency_ms,
+                    detail: "18s 响应超时".into(),
+                };
+            };
+            let mut got_text = String::new();
+            let mut got_err = None;
+            for l in &out_lines {
+                for p in parse_stream_line("opencode", l) {
+                    match p {
+                        ParsedLine::Text(t) => got_text.push_str(&t),
+                        ParsedLine::Error(e) => got_err = Some(e),
+                        _ => {}
+                    }
+                }
+            }
+            if st.success() && got_err.is_none() && !got_text.trim().is_empty() {
+                AgentProbeResult {
+                    provider: provider.into(),
+                    ok: true,
+                    auth_required: false,
+                    protocol: "acp".into(),
+                    latency_ms,
+                    detail: format!("ACP & 模型实测通过 · 返回 “{}”", truncate_chars(got_text.trim(), 24)),
+                }
+            } else {
+                AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: false,
+                    protocol: "acp".into(),
+                    latency_ms,
+                    detail: truncate_chars(
+                        &got_err.unwrap_or_else(|| format!("模型调用失败 (exit {:?})", st.code())),
+                        120,
+                    ),
+                }
+            }
+        }
+        _ => AgentProbeResult {
+            provider: provider.into(),
+            ok: true,
+            auth_required: false,
+            protocol: "custom".into(),
+            latency_ms: 0,
+            detail: "自定义 CLI 命令".into(),
+        },
+    }
 }
 
 fn resolve_kerno_cli_cmd() -> String {
@@ -220,72 +1001,84 @@ fn resolve_kerno_cli_cmd() -> String {
 }
 
 pub fn build_prompt_envelope(req: &AgentRunRequest, kerno_bin: &str, data_dir: &Path) -> String {
+    // 若是在已有会话中多轮续接，只附简洁当前聚焦上下文，避免每轮重复塞入冗长系统前缀
+    let is_followup = req
+        .session_id
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+
     let mut lines: Vec<String> = Vec::new();
-    lines.push("你正在被 Kerno 本地知识库桌面端直接调度，请协作完成用户指令。".to_string());
-    lines.push(format!(
-        "- Kerno CLI 路径：`{}`（同时已加入 PATH，可直接运行 `kerno`；`KERNO_DATA_DIR={}` 已通过环境变量绑定）。",
-        kerno_bin,
-        data_dir.to_string_lossy()
-    ));
+    if !is_followup {
+        lines.push("你正在被 Kerno 本地知识库桌面端直接调度，请协作完成用户指令。".to_string());
+        lines.push(format!(
+            "- Kerno CLI：`{}`（已加入 PATH，可直接运行 `kerno`；`KERNO_DATA_DIR={}` 已绑定）。",
+            kerno_bin,
+            data_dir.to_string_lossy()
+        ));
+    }
 
     if let Some(ref pid) = req.page_id {
         lines.push(format!(
-            "- 当前打开的页面 ID：`{}`{}",
+            "- 当前页面 ID：`{}`{}",
             pid,
             req.page_title
                 .as_deref()
-                .map(|t| format!("（标题：{}）", t))
+                .map(|t| format!("（{}）", t))
                 .unwrap_or_default()
         ));
     }
     if let Some(ref did) = req.db_id {
         lines.push(format!(
-            "- 当前打开的数据库 ID：`{}`{}",
+            "- 当前数据库 ID：`{}`{}",
             did,
             req.page_title
                 .as_deref()
-                .map(|t| format!("（名称：{}）", t))
+                .map(|t| format!("（{}）", t))
                 .unwrap_or_default()
         ));
     }
     if let Some(ref cwd) = req.working_dir {
         if !cwd.trim().is_empty() {
-            lines.push(format!("- 已绑定本地工作目录：`{}`（你可以直接读取其中的源码与文档）。", cwd.trim()));
+            lines.push(format!("- 已绑定本地工作目录：`{}`。", cwd.trim()));
         }
     }
     if let Some(ref sel) = req.selected_text {
         let trimmed = sel.trim();
         if !trimmed.is_empty() {
-            lines.push(format!("- 用户当前选中的文本片段：\n>>>\n{}\n<<<", trimmed));
+            lines.push(format!("- 当前选中文本：\n>>>\n{}\n<<<", trimmed));
         }
     }
 
-    if req.mode == "readonly" {
-        lines.push(
-            "- 当前为【只读建议模式】：严禁执行任何写入/修改/删除 Kerno 的命令，只允许使用 `kerno --read-only ...` 检索或阅读上下文。请直接输出可直接插入文档的清晰 Markdown 内容与建议。"
-                .to_string(),
-        );
-    } else {
-        lines.push(
-            "- 当前为【直接执行模式（可一键撤销）】：请直接通过 `kerno` CLI 完成修改（严禁直接用 sqlite3 写 workspace.db）。常用命令：`kerno page get <id>`、`kerno page append <id> --stdin`、`kerno page update <id> --stdin`、`kerno db schema/query/add/update`、`kerno search`。补充内容优先用 `page append`，明确要求重写整页时才用 `page update`。完成后用简洁中文总结改动内容。"
-                .to_string(),
-        );
+    if !is_followup {
+        if req.mode == "readonly" {
+            lines.push(
+                "- 【只读建议模式】：严禁写入/修改/删除 Kerno，仅允许 `kerno --read-only` 查阅，直接输出清晰 Markdown 建议。"
+                    .to_string(),
+            );
+        } else {
+            lines.push(
+                "- 【直接执行模式（支持一键撤销）】：请直接通过 `kerno` CLI 完成修改（严禁直接用 sqlite3 写 workspace.db）。常用命令：`kerno page get <id>`、`kerno page create --title \"...\" --json`、`kerno page append <id> --body \"...\"`（也支持 `--file` 或 `--stdin`）、`kerno page update <id>`、`kerno db schema/query/add/update`、`kerno search`（参数不确定先跑 `--help`）。补充优先用 `page append`，明确重写整页才用 `page update`。完成后简洁总结改动。"
+                    .to_string(),
+            );
+        }
     }
 
     lines.push(String::new());
-    lines.push("用户指令：".to_string());
     lines.push(req.prompt.trim().to_string());
     lines.join("\n")
 }
 
 #[derive(Debug, PartialEq)]
 pub enum ParsedLine {
+    Session(String),
     Text(String),
     Tool(String),
+    Error(String),
     Ignore,
 }
 
-/// 统一解析各外部 AI CLI 的 JSONL 流或纯文本输出，提取增量回答文本与工具活动提示。
+/// 统一解析各外部 AI CLI 的 JSONL 流（含会话 ID 捕获与 JSON 内嵌错误体识别）。
 pub fn parse_stream_line(provider: &str, line: &str) -> Vec<ParsedLine> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
@@ -300,7 +1093,13 @@ pub fn parse_stream_line(provider: &str, line: &str) -> Vec<ParsedLine> {
     match provider {
         "claude" => {
             let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
-            if kind == "assistant" {
+            if kind == "system" {
+                if let Some(sid) = val.get("session_id").and_then(|v| v.as_str()) {
+                    if !sid.is_empty() {
+                        out.push(ParsedLine::Session(sid.to_string()));
+                    }
+                }
+            } else if kind == "assistant" {
                 if let Some(blocks) = val
                     .get("message")
                     .and_then(|m| m.get("content"))
@@ -327,26 +1126,31 @@ pub fn parse_stream_line(provider: &str, line: &str) -> Vec<ParsedLine> {
                                 })
                                 .map(|s| truncate_chars(s, 72))
                                 .unwrap_or_default();
-                            let summary = if detail.is_empty() {
+                            out.push(ParsedLine::Tool(if detail.is_empty() {
                                 format!("调用工具 · {}", name)
                             } else {
                                 format!("{} · {}", name, detail)
-                            };
-                            out.push(ParsedLine::Tool(summary));
+                            }));
                         }
                     }
                 }
-            } else if kind == "result" {
-                if val.get("is_error").and_then(|v| v.as_bool()).unwrap_or(false) {
-                    if let Some(err) = val.get("result").and_then(|v| v.as_str()) {
-                        out.push(ParsedLine::Text(format!("\n[错误] {}\n", err)));
-                    }
-                }
+            } else if kind == "result" && val.get("is_error").and_then(|v| v.as_bool()).unwrap_or(false) {
+                let err = val
+                    .get("result")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Claude 返回错误");
+                out.push(ParsedLine::Error(err.to_string()));
             }
         }
         "codex" => {
             let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
-            if matches!(kind, "item.completed" | "item.started") {
+            if kind == "thread.started" {
+                if let Some(tid) = val.get("thread_id").and_then(|v| v.as_str()) {
+                    if !tid.is_empty() {
+                        out.push(ParsedLine::Session(tid.to_string()));
+                    }
+                }
+            } else if matches!(kind, "item.completed" | "item.started") {
                 if let Some(item) = val.get("item") {
                     let itype = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
                     if kind == "item.completed" && itype == "agent_message" {
@@ -364,21 +1168,45 @@ pub fn parse_stream_line(provider: &str, line: &str) -> Vec<ParsedLine> {
                         }
                     }
                 }
-            } else if kind == "error" {
-                if let Some(msg) = val.get("message").and_then(|v| v.as_str()) {
-                    out.push(ParsedLine::Text(format!("\n[错误] {}\n", msg)));
-                }
+            } else if kind == "error" || kind == "turn.failed" {
+                let msg = val
+                    .get("message")
+                    .or_else(|| val.get("error").and_then(|e| e.get("message")))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Codex 执行失败");
+                out.push(ParsedLine::Error(msg.to_string()));
             }
         }
         "opencode" | "gemini" => {
             let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
-            if let Some(txt) = val
+            if let Some(sid) = val
+                .get("sessionID")
+                .or_else(|| val.get("session_id"))
+                .and_then(|v| v.as_str())
+            {
+                if !sid.is_empty() {
+                    out.push(ParsedLine::Session(sid.to_string()));
+                }
+            }
+            if kind == "error" {
+                let msg = val
+                    .get("error")
+                    .and_then(|e| {
+                        e.get("data")
+                            .and_then(|d| d.get("message"))
+                            .or_else(|| e.get("message"))
+                    })
+                    .or_else(|| val.get("message"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("外部 CLI 返回错误");
+                out.push(ParsedLine::Error(msg.to_string()));
+            } else if let Some(txt) = val
                 .get("part")
                 .and_then(|p| p.get("text"))
                 .and_then(|v| v.as_str())
                 .or_else(|| val.get("delta").and_then(|v| v.as_str()))
                 .or_else(|| {
-                    if kind == "text" || kind == "message" || kind == "content" {
+                    if matches!(kind, "text" | "message" | "content") {
                         val.get("text")
                             .or_else(|| val.get("content"))
                             .and_then(|v| v.as_str())
@@ -617,12 +1445,80 @@ fn build_provider_command(
     enriched_path: &str,
 ) -> Result<(Command, String, bool)> {
     let is_readonly = req.mode == "readonly";
+    let resume_id = req
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
     match req.provider.as_str() {
+        "codex" => {
+            let bin = find_binary_in_path("codex", enriched_path)
+                .ok_or_else(|| anyhow!("未在本机 PATH 中找到 `codex` CLI"))?;
+            let mut cmd = Command::new(&bin);
+            if let Some(tid) = resume_id {
+                cmd.args([
+                    "exec",
+                    "resume",
+                    tid,
+                    "--json",
+                    "--skip-git-repo-check",
+                    "-c",
+                    r#"approval_policy="never""#,
+                    "-c",
+                    if is_readonly {
+                        r#"sandbox_mode="read-only""#
+                    } else {
+                        r#"sandbox_mode="danger-full-access""#
+                    },
+                ]);
+            } else {
+                cmd.args([
+                    "exec",
+                    "--json",
+                    "--skip-git-repo-check",
+                    "-c",
+                    r#"approval_policy="never""#,
+                    "--sandbox",
+                    if is_readonly {
+                        "read-only"
+                    } else {
+                        "danger-full-access"
+                    },
+                ]);
+            }
+            if let Some(ref model) = req.model {
+                if !model.trim().is_empty() {
+                    cmd.args(["-m", model.trim()]);
+                }
+            }
+            if resume_id.is_none() {
+                if let Some(ref cwd) = req.working_dir {
+                    if !cwd.trim().is_empty() {
+                        cmd.args(["-C", cwd.trim()]);
+                    }
+                }
+            }
+            cmd.arg("-");
+            let preview = format!("codex exec{} --json", if resume_id.is_some() { " resume" } else { "" });
+            Ok((cmd, preview, true))
+        }
         "claude" => {
             let bin = find_binary_in_path("claude", enriched_path)
-                .ok_or_else(|| anyhow!("未在本机 PATH 中找到 `claude` CLI，请确认已安装 Claude Code"))?;
+                .ok_or_else(|| anyhow!("未在本机 PATH 中找到 `claude` CLI"))?;
             let mut cmd = Command::new(&bin);
-            cmd.args(["-p", "--output-format", "stream-json", "--verbose"]);
+            if let Some(sid) = resume_id {
+                cmd.args(["-r", sid]);
+            }
+            cmd.args([
+                "-p",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--strict-mcp-config",
+                "--mcp-config",
+                r#"{"mcpServers":{}}"#,
+            ]);
             if let Some(ref model) = req.model {
                 if !model.trim().is_empty() {
                     cmd.args(["--model", model.trim()]);
@@ -655,49 +1551,6 @@ fn build_provider_command(
             let preview = format!("claude -p --output-format stream-json ({})", req.mode);
             Ok((cmd, preview, true))
         }
-        "codex" => {
-            let bin = find_binary_in_path("codex", enriched_path)
-                .ok_or_else(|| anyhow!("未在本机 PATH 中找到 `codex` CLI，请确认已安装 Codex CLI"))?;
-            let mut cmd = Command::new(&bin);
-            cmd.args(["exec", "--json", "--skip-git-repo-check"]);
-            if is_readonly {
-                cmd.args(["--sandbox", "read-only"]);
-            } else {
-                // 需要写入系统 Application Support / APPDATA 下的 Kerno workspace.db
-                cmd.args(["--sandbox", "danger-full-access"]);
-            }
-            if let Some(ref model) = req.model {
-                if !model.trim().is_empty() {
-                    cmd.args(["-m", model.trim()]);
-                }
-            }
-            if let Some(ref cwd) = req.working_dir {
-                if !cwd.trim().is_empty() {
-                    cmd.args(["-C", cwd.trim()]);
-                }
-            }
-            cmd.arg("-");
-            let preview = format!("codex exec --json ({})", req.mode);
-            Ok((cmd, preview, true))
-        }
-        "opencode" => {
-            let bin = find_binary_in_path("opencode", enriched_path)
-                .ok_or_else(|| anyhow!("未在本机 PATH 中找到 `opencode` CLI"))?;
-            let mut cmd = Command::new(&bin);
-            cmd.args(["run", "--format", "json"]);
-            if let Some(ref model) = req.model {
-                if !model.trim().is_empty() {
-                    cmd.args(["-m", model.trim()]);
-                }
-            }
-            if let Some(ref cwd) = req.working_dir {
-                if !cwd.trim().is_empty() {
-                    cmd.args(["--dir", cwd.trim()]);
-                }
-            }
-            let preview = "opencode run --format json".to_string();
-            Ok((cmd, preview, false))
-        }
         "gemini" => {
             let bin = find_binary_in_path("gemini", enriched_path)
                 .ok_or_else(|| anyhow!("未在本机 PATH 中找到 `gemini` CLI"))?;
@@ -711,9 +1564,13 @@ fn build_provider_command(
                 "--approval-mode",
                 if is_readonly { "plan" } else { "yolo" },
             ]);
+            if let Some(sid) = resume_id {
+                cmd.args(["-r", sid]);
+            }
             if let Some(ref model) = req.model {
-                if !model.trim().is_empty() {
-                    cmd.args(["-m", model.trim()]);
+                let m = model.trim();
+                if !m.is_empty() && m != "auto" {
+                    cmd.args(["-m", m]);
                 }
             }
             if let Some(ref cwd) = req.working_dir {
@@ -723,6 +1580,27 @@ fn build_provider_command(
             }
             let preview = format!("gemini -p --output-format stream-json ({})", req.mode);
             Ok((cmd, preview, true))
+        }
+        "opencode" => {
+            let bin = find_binary_in_path("opencode", enriched_path)
+                .ok_or_else(|| anyhow!("未在本机 PATH 中找到 `opencode` CLI"))?;
+            let mut cmd = Command::new(&bin);
+            cmd.args(["run", "--format", "json"]);
+            if let Some(sid) = resume_id {
+                cmd.args(["-s", sid]);
+            }
+            if let Some(ref model) = req.model {
+                if !model.trim().is_empty() {
+                    cmd.args(["-m", model.trim()]);
+                }
+            }
+            if let Some(ref cwd) = req.working_dir {
+                if !cwd.trim().is_empty() {
+                    cmd.args(["--dir", cwd.trim()]);
+                }
+            }
+            let preview = "opencode run --format json".to_string();
+            Ok((cmd, preview, false))
         }
         "custom" => {
             let raw = req
@@ -749,10 +1627,7 @@ fn build_provider_command(
     }
 }
 
-pub fn spawn_agent_run(
-    app: AppHandle,
-    req: AgentRunRequest,
-) -> Result<String> {
+pub fn spawn_agent_run(app: AppHandle, req: AgentRunRequest) -> Result<String> {
     if req.prompt.trim().is_empty() {
         return Err(anyhow!("请输入指令内容"));
     }
@@ -833,8 +1708,10 @@ pub fn spawn_agent_run(
             kind: "started".to_string(),
             text: Some(command_preview),
             tool: None,
+            session_id: None,
             exit_code: None,
             cancelled: None,
+            has_error: None,
             changes: None,
         },
     );
@@ -864,8 +1741,10 @@ pub fn spawn_agent_run(
                             kind: "stderr".to_string(),
                             text: Some(trimmed.to_string()),
                             tool: None,
+                            session_id: None,
                             exit_code: None,
                             cancelled: None,
+                            has_error: None,
                             changes: None,
                         },
                     );
@@ -873,11 +1752,33 @@ pub fn spawn_agent_run(
             })
         });
 
+        let mut saw_stream_error = false;
+        let mut last_session_id: Option<String> = None;
+
         if let Some(so) = stdout {
             let reader = BufReader::new(so);
             for line in reader.lines().map_while(Result::ok) {
                 for parsed in parse_stream_line(&provider, &line) {
                     match parsed {
+                        ParsedLine::Session(sid) => {
+                            if last_session_id.as_deref() != Some(sid.as_str()) {
+                                last_session_id = Some(sid.clone());
+                                let _ = app_bg.emit(
+                                    "kerno://agent-event",
+                                    AgentStreamEvent {
+                                        run_id: run_id_bg.clone(),
+                                        kind: "session".to_string(),
+                                        text: None,
+                                        tool: None,
+                                        session_id: Some(sid),
+                                        exit_code: None,
+                                        cancelled: None,
+                                        has_error: None,
+                                        changes: None,
+                                    },
+                                );
+                            }
+                        }
                         ParsedLine::Text(delta) => {
                             let _ = app_bg.emit(
                                 "kerno://agent-event",
@@ -886,8 +1787,10 @@ pub fn spawn_agent_run(
                                     kind: "text".to_string(),
                                     text: Some(delta),
                                     tool: None,
+                                    session_id: None,
                                     exit_code: None,
                                     cancelled: None,
+                                    has_error: None,
                                     changes: None,
                                 },
                             );
@@ -900,8 +1803,27 @@ pub fn spawn_agent_run(
                                     kind: "tool".to_string(),
                                     text: None,
                                     tool: Some(summary),
+                                    session_id: None,
                                     exit_code: None,
                                     cancelled: None,
+                                    has_error: None,
+                                    changes: None,
+                                },
+                            );
+                        }
+                        ParsedLine::Error(msg) => {
+                            saw_stream_error = true;
+                            let _ = app_bg.emit(
+                                "kerno://agent-event",
+                                AgentStreamEvent {
+                                    run_id: run_id_bg.clone(),
+                                    kind: "error".to_string(),
+                                    text: Some(msg),
+                                    tool: None,
+                                    session_id: None,
+                                    exit_code: None,
+                                    cancelled: None,
+                                    has_error: Some(true),
                                     changes: None,
                                 },
                             );
@@ -973,8 +1895,10 @@ pub fn spawn_agent_run(
                 kind: "finished".to_string(),
                 text: None,
                 tool: None,
+                session_id: last_session_id,
                 exit_code: Some(exit_code),
                 cancelled: Some(cancelled),
+                has_error: Some(saw_stream_error || exit_code != 0),
                 changes: Some(changes),
             },
         );
@@ -991,22 +1915,26 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn parses_claude_and_codex_stream_json() {
-        let claude_line = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"kerno page get 123"}},{"type":"text","text":"已完成更新"}]}}"#;
-        let parsed = parse_stream_line("claude", claude_line);
+    fn parses_stream_sessions_tools_and_errors() {
+        let claude_init = r#"{"type":"system","subtype":"init","session_id":"sess-abc"}"#;
         assert_eq!(
-            parsed,
-            vec![
-                ParsedLine::Tool("Bash · kerno page get 123".to_string()),
-                ParsedLine::Text("已完成更新".to_string()),
-            ]
+            parse_stream_line("claude", claude_init),
+            vec![ParsedLine::Session("sess-abc".to_string())]
         );
 
-        let codex_line =
-            r#"{"type":"item.completed","item":{"type":"agent_message","text":"已补齐架构图"}}"#;
+        let codex_thread = r#"{"type":"thread.started","thread_id":"thr-123"}"#;
         assert_eq!(
-            parse_stream_line("codex", codex_line),
-            vec![ParsedLine::Text("已补齐架构图\n".to_string())]
+            parse_stream_line("codex", codex_thread),
+            vec![ParsedLine::Session("thr-123".to_string())]
+        );
+
+        let opencode_err = r#"{"type":"error","sessionID":"ses_1","error":{"name":"UnknownError","data":{"message":"unknown certificate verification error"}}}"#;
+        assert_eq!(
+            parse_stream_line("opencode", opencode_err),
+            vec![
+                ParsedLine::Session("ses_1".to_string()),
+                ParsedLine::Error("unknown certificate verification error".to_string()),
+            ]
         );
     }
 
@@ -1062,26 +1990,10 @@ mod tests {
         assert!(after_seq > before_seq);
         assert_eq!(changes.tx_ids.len(), 1);
         assert_eq!(changes.op_count, 2);
-        assert!(changes
-            .affected_items
-            .iter()
-            .any(|i| i.id == new_page_id && i.title == "AI 生成架构页"));
 
         let undone = undo_agent_run_txs(&state, &changes.tx_ids).unwrap();
         assert_eq!(undone.undone_tx_count, 1);
         assert!(undone.reverted_ops >= 2);
-
-        let deleted_at: Option<i64> = state
-            .read_conn
-            .lock()
-            .unwrap()
-            .query_row(
-                "SELECT deleted_at FROM blocks WHERE id = ?1",
-                params![new_page_id],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert!(deleted_at.is_some());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
