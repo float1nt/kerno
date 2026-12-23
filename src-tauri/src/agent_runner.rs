@@ -208,6 +208,70 @@ fn parse_codex_default_model() -> Option<String> {
     None
 }
 
+fn discover_agy_models(bin: Option<&Path>, enriched_path: &str) -> (Option<String>, Vec<AgentModelOption>) {
+    if let Ok(guard) = model_cache().lock() {
+        if let Some(cached) = guard.get("agy") {
+            return (cached.first().map(|m| m.id.clone()), cached.clone());
+        }
+    }
+
+    let mut discovered: Vec<AgentModelOption> = vec![AgentModelOption {
+        id: "".into(),
+        label: "默认模型 (Antigravity 配置)".into(),
+        is_default: true,
+    }];
+    let mut seen: HashSet<String> = HashSet::new();
+
+    if let Some(exe) = bin {
+        if let Ok(out) = Command::new(exe)
+            .arg("models")
+            .env("PATH", enriched_path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+        {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            for raw_line in stdout.lines() {
+                let segment = raw_line.rsplit('\r').next().unwrap_or(raw_line).trim();
+                if segment.is_empty()
+                    || segment.starts_with("Fetching")
+                    || segment.starts_with("Available")
+                {
+                    continue;
+                }
+                let Some((id_part, rest)) = segment.split_once(char::is_whitespace) else {
+                    continue;
+                };
+                let id = id_part.trim();
+                let label = rest.trim();
+                if id.is_empty()
+                    || !id
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+                {
+                    continue;
+                }
+                if seen.insert(id.to_string()) {
+                    discovered.push(AgentModelOption {
+                        id: id.to_string(),
+                        label: if label.is_empty() {
+                            id.to_string()
+                        } else {
+                            label.to_string()
+                        },
+                        is_default: false,
+                    });
+                }
+            }
+        }
+    }
+
+    if let Ok(mut guard) = model_cache().lock() {
+        guard.insert("agy".to_string(), discovered.clone());
+    }
+    (Some("".to_string()), discovered)
+}
+
 fn discover_codex_models() -> (Option<String>, Vec<AgentModelOption>) {
     let default_m = parse_codex_default_model();
     let mut models = Vec::new();
@@ -367,6 +431,27 @@ fn check_local_auth(provider: &str, installed: bool) -> (String, Option<String>)
     }
     let home = user_home_dir();
     match provider {
+        "agy" => {
+            let has_session = home
+                .as_ref()
+                .map(|h| {
+                    h.join(".gemini").join("antigravity-unified-session").exists()
+                        || h.join(".gemini").join("antigravity").is_dir()
+                        || h.join(".gemini")
+                            .join("antigravity-cli")
+                            .join("settings.json")
+                            .is_file()
+                })
+                .unwrap_or(false);
+            if has_session {
+                ("ready".to_string(), None)
+            } else {
+                (
+                    "needs_auth".to_string(),
+                    Some("请在终端执行 `agy login` 完成 Google / Antigravity 登录".to_string()),
+                )
+            }
+        }
         "codex" => {
             let has_key = std::env::var("OPENAI_API_KEY")
                 .map(|v| !v.trim().is_empty())
@@ -441,10 +526,14 @@ fn check_local_auth(provider: &str, installed: bool) -> (String, Option<String>)
 pub fn detect_agent_providers() -> Vec<AgentProviderInfo> {
     let enriched = build_enriched_path();
 
+    let agy_bin = find_binary_in_path("agy", &enriched);
     let codex_bin = find_binary_in_path("codex", &enriched);
     let claude_bin = find_binary_in_path("claude", &enriched);
     let gemini_bin = find_binary_in_path("gemini", &enriched);
     let opencode_bin = find_binary_in_path("opencode", &enriched);
+
+    let (agy_auth, agy_hint) = check_local_auth("agy", agy_bin.is_some());
+    let (agy_def, agy_models) = discover_agy_models(agy_bin.as_deref(), &enriched);
 
     let (codex_auth, codex_hint) = check_local_auth("codex", codex_bin.is_some());
     let (codex_def, codex_models) = discover_codex_models();
@@ -459,6 +548,18 @@ pub fn detect_agent_providers() -> Vec<AgentProviderInfo> {
     let (opencode_def, opencode_models) = discover_opencode_models(opencode_bin.as_deref(), &enriched);
 
     vec![
+        AgentProviderInfo {
+            id: "agy".into(),
+            name: "Antigravity CLI".into(),
+            protocol: "acp".into(),
+            installed: agy_bin.is_some(),
+            binary_path: agy_bin.map(|p| p.to_string_lossy().to_string()),
+            auth_state: agy_auth,
+            auth_hint: agy_hint,
+            default_model: agy_def,
+            models: agy_models,
+            supports_resume: true,
+        },
         AgentProviderInfo {
             id: "codex".into(),
             name: "Codex CLI".into(),
@@ -618,6 +719,119 @@ pub fn probe_agent_provider(provider: &str, model: Option<&str>) -> AgentProbeRe
     let start = Instant::now();
 
     match provider {
+        "agy" => {
+            let Some(bin) = find_binary_in_path("agy", &enriched) else {
+                return AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: false,
+                    protocol: "acp".into(),
+                    latency_ms: 0,
+                    detail: "未安装 agy CLI".into(),
+                };
+            };
+            let mut cmd = Command::new(&bin);
+            cmd.args([
+                "--output-format",
+                "stream-json",
+                "--mode",
+                "plan",
+                "--print-timeout",
+                "22s",
+            ]);
+            if let Some(m) = model.filter(|s| !s.trim().is_empty()) {
+                cmd.args(["--model", m.trim()]);
+            }
+            cmd.args(["-p", "Reply with only OK"])
+                .env("PATH", &enriched)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+
+            let Ok(mut child) = cmd.spawn() else {
+                return AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: false,
+                    protocol: "acp".into(),
+                    latency_ms: start.elapsed().as_millis() as u64,
+                    detail: "启动 agy 进程失败".into(),
+                };
+            };
+            let stdout = child.stdout.take();
+            let stderr = child.stderr.take();
+            let out_handle = std::thread::spawn(move || {
+                stdout
+                    .map(|s| {
+                        BufReader::new(s)
+                            .lines()
+                            .map_while(Result::ok)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            });
+            let err_handle = std::thread::spawn(move || {
+                stderr
+                    .map(|s| {
+                        BufReader::new(s)
+                            .lines()
+                            .map_while(Result::ok)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            });
+
+            let status = wait_with_timeout(&mut child, Duration::from_secs(24));
+            let out_lines = out_handle.join().unwrap_or_default();
+            let err_lines = err_handle.join().unwrap_or_default();
+            let latency_ms = start.elapsed().as_millis() as u64;
+
+            let Some(st) = status else {
+                return AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: false,
+                    protocol: "acp".into(),
+                    latency_ms,
+                    detail: "24s 响应超时".into(),
+                };
+            };
+
+            let mut got_text = String::new();
+            let mut got_err = None;
+            for l in &out_lines {
+                for p in parse_stream_line("agy", l) {
+                    match p {
+                        ParsedLine::Text(t) => got_text.push_str(&t),
+                        ParsedLine::Error(e) => got_err = Some(e),
+                        _ => {}
+                    }
+                }
+            }
+            if st.success() && got_err.is_none() && !got_text.trim().is_empty() {
+                AgentProbeResult {
+                    provider: provider.into(),
+                    ok: true,
+                    auth_required: false,
+                    protocol: "acp".into(),
+                    latency_ms,
+                    detail: format!("实测通过 · 返回 “{}”", truncate_chars(got_text.trim(), 24)),
+                }
+            } else {
+                let raw_err = got_err
+                    .or_else(|| err_lines.last().cloned())
+                    .unwrap_or_else(|| format!("exit {:?}", st.code()));
+                let lower = raw_err.to_lowercase();
+                AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: lower.contains("login") || lower.contains("auth"),
+                    protocol: "acp".into(),
+                    latency_ms,
+                    detail: truncate_chars(&raw_err, 120),
+                }
+            }
+        }
         "codex" => {
             let Some(bin) = find_binary_in_path("codex", &enriched) else {
                 return AgentProbeResult {
@@ -840,36 +1054,133 @@ pub fn probe_agent_provider(provider: &str, model: Option<&str>) -> AgentProbeRe
                 };
             };
             let handshake = probe_acp_handshake(&bin, &["--acp"], &enriched);
-            let (auth_state, auth_hint) = check_local_auth("gemini", true);
-            match handshake {
-                Ok((ms, info)) if auth_state == "ready" => AgentProbeResult {
+            if let Err(e) = handshake {
+                return AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: false,
+                    protocol: "acp".into(),
+                    latency_ms: start.elapsed().as_millis() as u64,
+                    detail: e.to_string(),
+                };
+            }
+            // 再做真实最小请求验证，避免个人 OAuth 已被服务端拒用时误报绿灯
+            let mut cmd = Command::new(&bin);
+            cmd.args([
+                "-p",
+                "Reply with only OK",
+                "-o",
+                "stream-json",
+                "--skip-trust",
+                "--approval-mode",
+                "plan",
+            ]);
+            if let Some(m) = model.filter(|s| {
+                let t = s.trim();
+                !t.is_empty() && t != "auto"
+            }) {
+                cmd.args(["-m", m.trim()]);
+            }
+            cmd.env("PATH", &enriched)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+
+            let Ok(mut child) = cmd.spawn() else {
+                return AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: false,
+                    protocol: "acp".into(),
+                    latency_ms: start.elapsed().as_millis() as u64,
+                    detail: "启动 gemini 失败".into(),
+                };
+            };
+            let stdout = child.stdout.take();
+            let stderr = child.stderr.take();
+            let out_handle = std::thread::spawn(move || {
+                stdout
+                    .map(|s| {
+                        BufReader::new(s)
+                            .lines()
+                            .map_while(Result::ok)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            });
+            let err_handle = std::thread::spawn(move || {
+                stderr
+                    .map(|s| {
+                        BufReader::new(s)
+                            .lines()
+                            .map_while(Result::ok)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            });
+            let status = wait_with_timeout(&mut child, Duration::from_secs(20));
+            let out_lines = out_handle.join().unwrap_or_default();
+            let err_lines = err_handle.join().unwrap_or_default();
+            let latency_ms = start.elapsed().as_millis() as u64;
+
+            let Some(st) = status else {
+                return AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: false,
+                    protocol: "acp".into(),
+                    latency_ms,
+                    detail: "20s 响应超时".into(),
+                };
+            };
+            let mut got_text = String::new();
+            let mut got_err = None;
+            for l in &out_lines {
+                for p in parse_stream_line("gemini", l) {
+                    match p {
+                        ParsedLine::Text(t) => got_text.push_str(&t),
+                        ParsedLine::Error(e) => got_err = Some(e),
+                        _ => {}
+                    }
+                }
+            }
+            if st.success() && got_err.is_none() && !got_text.trim().is_empty() {
+                AgentProbeResult {
                     provider: provider.into(),
                     ok: true,
                     auth_required: false,
                     protocol: "acp".into(),
-                    latency_ms: ms,
-                    detail: format!("{} · 鉴权就绪", info),
-                },
-                Ok((ms, info)) => AgentProbeResult {
-                    provider: provider.into(),
-                    ok: false,
-                    auth_required: true,
-                    protocol: "acp".into(),
-                    latency_ms: ms,
+                    latency_ms,
                     detail: format!(
-                        "{}，但尚未登录（{}）",
-                        info,
-                        auth_hint.unwrap_or_else(|| "请运行 gemini 登录".into())
+                        "ACP & 模型实测通过 · 返回 “{}”",
+                        truncate_chars(got_text.trim(), 24)
                     ),
-                },
-                Err(e) => AgentProbeResult {
+                }
+            } else {
+                let raw_err = got_err
+                    .or_else(|| {
+                        err_lines
+                            .iter()
+                            .find(|l| {
+                                let t = l.trim();
+                                !t.is_empty() && !t.starts_with("Warning:")
+                            })
+                            .cloned()
+                    })
+                    .or_else(|| err_lines.last().cloned())
+                    .unwrap_or_else(|| format!("exit {:?}", st.code()));
+                let lower = raw_err.to_lowercase();
+                AgentProbeResult {
                     provider: provider.into(),
                     ok: false,
-                    auth_required: auth_state == "needs_auth",
+                    auth_required: lower.contains("auth")
+                        || lower.contains("login")
+                        || lower.contains("no longer supported")
+                        || lower.contains("google_cloud_project"),
                     protocol: "acp".into(),
-                    latency_ms: start.elapsed().as_millis() as u64,
-                    detail: e.to_string(),
-                },
+                    latency_ms,
+                    detail: truncate_chars(&raw_err, 120),
+                }
             }
         }
         "opencode" => {
@@ -1091,6 +1402,69 @@ pub fn parse_stream_line(provider: &str, line: &str) -> Vec<ParsedLine> {
 
     let mut out: Vec<ParsedLine> = Vec::new();
     match provider {
+        "agy" => {
+            let ev = val.get("event").and_then(|v| v.as_str()).unwrap_or("");
+            if ev == "init" {
+                if let Some(cid) = val.get("conversation_id").and_then(|v| v.as_str()) {
+                    if !cid.is_empty() {
+                        out.push(ParsedLine::Session(cid.to_string()));
+                    }
+                }
+            } else if ev == "step_update" {
+                if let Some(su) = val.get("step_update") {
+                    if let Some(cid) = su.get("conversation_id").and_then(|v| v.as_str()) {
+                        if !cid.is_empty() {
+                            out.push(ParsedLine::Session(cid.to_string()));
+                        }
+                    }
+                    let step_type = su.get("step_type").and_then(|v| v.as_str()).unwrap_or("");
+                    let state = su.get("state").and_then(|v| v.as_str()).unwrap_or("");
+                    if step_type == "agent_response" {
+                        if let Some(delta) = su.get("text_delta").and_then(|v| v.as_str()) {
+                            if !delta.is_empty() {
+                                out.push(ParsedLine::Text(delta.to_string()));
+                            }
+                        }
+                    } else if step_type == "tool" && state == "ACTIVE" {
+                        let name = su
+                            .get("tool_name")
+                            .or_else(|| su.get("tool_info").and_then(|ti| ti.get("name")))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("tool");
+                        let detail = su
+                            .get("tool_info")
+                            .and_then(|ti| ti.get("parameters"))
+                            .and_then(|p| {
+                                p.get("CommandLine")
+                                    .or_else(|| p.get("Path"))
+                                    .or_else(|| p.get("Query"))
+                                    .or_else(|| p.get("SearchPath"))
+                                    .and_then(|v| v.as_str())
+                            })
+                            .map(|s| truncate_chars(s, 72))
+                            .unwrap_or_default();
+                        out.push(ParsedLine::Tool(if detail.is_empty() {
+                            format!("调用工具 · {}", name)
+                        } else {
+                            format!("{} · {}", name, detail)
+                        }));
+                    }
+                }
+            } else if ev == "result" {
+                if let Some(res) = val.get("result") {
+                    let status = res.get("status").and_then(|v| v.as_str()).unwrap_or("SUCCESS");
+                    if status != "SUCCESS" {
+                        let msg = res
+                            .get("error")
+                            .or_else(|| res.get("message"))
+                            .or_else(|| res.get("response"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Antigravity 执行失败");
+                        out.push(ParsedLine::Error(msg.to_string()));
+                    }
+                }
+            }
+        }
         "claude" => {
             let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
             if kind == "system" {
@@ -1452,6 +1826,37 @@ fn build_provider_command(
         .filter(|s| !s.is_empty());
 
     match req.provider.as_str() {
+        "agy" => {
+            let bin = find_binary_in_path("agy", enriched_path)
+                .ok_or_else(|| anyhow!("未在本机 PATH 中找到 `agy` CLI"))?;
+            let mut cmd = Command::new(&bin);
+            cmd.args(["--output-format", "stream-json"]);
+            if is_readonly {
+                cmd.args(["--mode", "plan"]);
+            } else {
+                cmd.args(["--mode", "auto", "--dangerously-skip-permissions"]);
+            }
+            if let Some(sid) = resume_id {
+                cmd.args(["--resume", sid]);
+            }
+            if let Some(ref model) = req.model {
+                if !model.trim().is_empty() {
+                    cmd.args(["--model", model.trim()]);
+                }
+            }
+            if let Some(ref cwd) = req.working_dir {
+                if !cwd.trim().is_empty() {
+                    cmd.args(["--add-dir", cwd.trim()]);
+                }
+            }
+            // `-p` 后由 spawn_agent_run 追加完整 prompt 参数
+            cmd.arg("-p");
+            let preview = format!(
+                "agy --output-format stream-json --mode {}",
+                if is_readonly { "plan" } else { "auto" }
+            );
+            Ok((cmd, preview, false))
+        }
         "codex" => {
             let bin = find_binary_in_path("codex", enriched_path)
                 .ok_or_else(|| anyhow!("未在本机 PATH 中找到 `codex` CLI"))?;
@@ -1934,6 +2339,30 @@ mod tests {
             vec![
                 ParsedLine::Session("ses_1".to_string()),
                 ParsedLine::Error("unknown certificate verification error".to_string()),
+            ]
+        );
+
+        let agy_init = r#"{"event":"init","conversation_id":"conv-agy-1"}"#;
+        assert_eq!(
+            parse_stream_line("agy", agy_init),
+            vec![ParsedLine::Session("conv-agy-1".to_string())]
+        );
+
+        let agy_tool = r#"{"event":"step_update","step_update":{"conversation_id":"conv-agy-1","state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"kerno tree --json"}}}}"#;
+        assert_eq!(
+            parse_stream_line("agy", agy_tool),
+            vec![
+                ParsedLine::Session("conv-agy-1".to_string()),
+                ParsedLine::Tool("run_command · kerno tree --json".to_string()),
+            ]
+        );
+
+        let agy_text = r#"{"event":"step_update","step_update":{"conversation_id":"conv-agy-1","state":"ACTIVE","step_type":"agent_response","text_delta":"OK"}}"#;
+        assert_eq!(
+            parse_stream_line("agy", agy_text),
+            vec![
+                ParsedLine::Session("conv-agy-1".to_string()),
+                ParsedLine::Text("OK".to_string()),
             ]
         );
     }

@@ -87,6 +87,8 @@ export function getProviderVisualStatus(
 
 export function shortProviderName(id: string, fallback: string): string {
   switch (id) {
+    case 'agy':
+      return 'Antigravity';
     case 'codex':
       return 'Codex';
     case 'claude':
