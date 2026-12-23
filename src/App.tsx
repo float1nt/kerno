@@ -314,21 +314,6 @@ export function App() {
                   <span className="toolbar-divider" aria-hidden="true" />
                 </>
               )}
-              {aiEnabled && (
-                <button
-                  type="button"
-                  className={`topbar-ai-btn ${aiDrawerOpen ? 'active' : ''}`}
-                  title={`AI 协作 (${formatShortcut('J')})`}
-                  aria-label="AI 协作"
-                  onClick={() => {
-                    const sel = window.getSelection()?.toString().trim() ?? '';
-                    setAiDrawerOpen(!aiDrawerOpen, sel || undefined);
-                  }}
-                >
-                  <Sparkles size={ICON_SIZE.sm} />
-                  <span>AI</span>
-                </button>
-              )}
               {activeType === 'page' && (
                 <button
                   type="button"
@@ -356,6 +341,23 @@ export function App() {
               >
                 {theme === 'dark' ? <Sun size={ICON_SIZE.md} /> : <Moon size={ICON_SIZE.md} />}
               </button>
+              {aiEnabled && (
+                <>
+                  <span className="toolbar-divider" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className={`topbar-icon-btn ${aiDrawerOpen ? 'active' : ''}`}
+                    title={`AI 协作 (${formatShortcut('J')})`}
+                    aria-label="AI 协作"
+                    onClick={() => {
+                      const sel = window.getSelection()?.toString().trim() ?? '';
+                      setAiDrawerOpen(!aiDrawerOpen, sel || undefined);
+                    }}
+                  >
+                    <Sparkles size={ICON_SIZE.md} />
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </header>
