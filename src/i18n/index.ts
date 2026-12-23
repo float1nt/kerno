@@ -15,23 +15,60 @@ export function getBlockNoteDictionary(locale: Locale) {
       ...zh.slash_menu,
       check_list: {
         ...zh.slash_menu.check_list,
-        aliases: [...(zh.slash_menu.check_list.aliases ?? []), '待办', '任务', 'todo', 'db'],
+        title: '待办事项',
+        subtext: '创建可勾选的待办任务列表',
+        aliases: [
+          ...(zh.slash_menu.check_list.aliases ?? []),
+          '待办',
+          '待办事项',
+          '待办列表',
+          '任务',
+          'todo',
+          'task',
+          'daiban',
+          'db',
+          'renwu',
+        ],
       },
       heading: {
         ...zh.slash_menu.heading,
-        aliases: [...(zh.slash_menu.heading.aliases ?? []), '标题1', 'bt1'],
+        aliases: [...(zh.slash_menu.heading.aliases ?? []), '标题1', '一级标题', 'biaoti', 'biaoti1', 'bt1'],
       },
       heading_2: {
         ...zh.slash_menu.heading_2,
-        aliases: [...(zh.slash_menu.heading_2.aliases ?? []), '标题2', 'bt2'],
+        aliases: [...(zh.slash_menu.heading_2.aliases ?? []), '标题2', '二级标题', 'biaoti', 'biaoti2', 'bt2'],
       },
       heading_3: {
         ...zh.slash_menu.heading_3,
-        aliases: [...(zh.slash_menu.heading_3.aliases ?? []), '标题3', 'bt3'],
+        aliases: [...(zh.slash_menu.heading_3.aliases ?? []), '标题3', '三级标题', 'biaoti', 'biaoti3', 'bt3'],
+      },
+      numbered_list: {
+        ...zh.slash_menu.numbered_list,
+        aliases: [...(zh.slash_menu.numbered_list.aliases ?? []), '编号', 'youxu', 'bianhao', 'yxlb'],
+      },
+      bullet_list: {
+        ...zh.slash_menu.bullet_list,
+        aliases: [...(zh.slash_menu.bullet_list.aliases ?? []), '项目符号', 'wuxu', 'liebiao', 'wxlb'],
+      },
+      paragraph: {
+        ...zh.slash_menu.paragraph,
+        aliases: [...(zh.slash_menu.paragraph.aliases ?? []), 'duanluo', 'zhengwen', 'dl'],
       },
       code_block: {
         ...zh.slash_menu.code_block,
-        aliases: [...(zh.slash_menu.code_block.aliases ?? []), '代码块', 'dm'],
+        aliases: [...(zh.slash_menu.code_block.aliases ?? []), '代码块', 'daima', 'daimakuai', 'dm', 'dmk'],
+      },
+      table: {
+        ...zh.slash_menu.table,
+        aliases: [...(zh.slash_menu.table.aliases ?? []), 'biaoge', 'bg'],
+      },
+      image: {
+        ...zh.slash_menu.image,
+        aliases: [...(zh.slash_menu.image.aliases ?? []), 'tupian', 'tp'],
+      },
+      page_break: {
+        ...zh.slash_menu.page_break,
+        aliases: [...(zh.slash_menu.page_break.aliases ?? []), '分隔线', 'fengexian', 'fenye', 'fgx'],
       },
     },
   };

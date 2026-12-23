@@ -69,10 +69,14 @@ export const PageMentionInline = createReactInlineContentSpec(
     render: (props) => {
       const pageId = props.inlineContent.props.pageId;
       const navItem = useWorkspaceStore((s) => s.navItems.find((n) => n.id === pageId));
+      const isDeleted = useWorkspaceStore(
+        (s) =>
+          Boolean(pageId) &&
+          (s.deletedIds.has(pageId) || s.trashItems.some((item) => item.id === pageId)),
+      );
       const selectItem = useWorkspaceStore((s) => s.selectItem);
       const { t } = useI18n();
 
-      const isDeleted = Boolean(pageId) && !navItem;
       const title = navItem?.title || props.inlineContent.props.title || t.untitled;
       const icon = navItem?.icon || props.inlineContent.props.icon || '📄';
 

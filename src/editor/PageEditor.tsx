@@ -132,6 +132,7 @@ function InnerBlockNoteEditor({
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
   const iconBtnRef = useRef<HTMLButtonElement | null>(null);
   const editorSurfaceRef = useRef<HTMLDivElement | null>(null);
+  const isComposingRef = useRef(false);
   const [codeLangPicker, setCodeLangPicker] = useState<{
     blockId: string;
     language: string;
@@ -218,6 +219,67 @@ function InnerBlockNoteEditor({
       surface.removeEventListener('mousedown', handleCodeSelectIntercept, true);
       surface.removeEventListener('click', handleCodeSelectIntercept, true);
       surface.removeEventListener('dblclick', handleImageDoubleClick, true);
+    };
+  }, [editor]);
+
+  // 修复 macOS WKWebView 中文输入法（IME）下 `/` 斜杠菜单与 `@` 双链菜单的三大痛点：
+  // 1. 追踪 compositionstart / compositionend，防止拼音输入阶段被 BlockNote 连续 3 字符无匹配自动关闭；
+  // 2. 拦截 WebKit IME 确认回车（keyCode=229 / isComposing），防止未上屏前误选候选；
+  // 3. 当用户通过中文输入法输入全角 `＠` 或绕过 handleTextInput 输入 `/`、`@` 时自动唤起联想菜单。
+  useEffect(() => {
+    const dom = editor.domElement;
+    if (!dom) return;
+
+    const tryTriggerAfterIme = () => {
+      if (isComposingRef.current || editor.suggestionMenus.shown) return;
+      const view = editor.prosemirrorView;
+      if (!view) return;
+      const { state } = view;
+      const { selection } = state;
+      if (!selection.empty) return;
+      const $from = selection.$from;
+      if ($from.parent.type.spec.code) return;
+      const before = $from.parent.textBetween(0, $from.parentOffset, '\0', '\0');
+      if (!before) return;
+
+      const lastChar = before[before.length - 1];
+      if (lastChar === '＠' || lastChar === '@' || lastChar === '/') {
+        const trigger = lastChar === '＠' ? '@' : lastChar;
+        const from = selection.from - 1;
+        const to = selection.from;
+        view.dispatch(state.tr.delete(from, to));
+        editor.openSuggestionMenu(trigger, {
+          deleteTriggerCharacter: true,
+          ignoreQueryLength: true,
+        });
+      }
+    };
+
+    const onCompStart = () => {
+      isComposingRef.current = true;
+    };
+    const onCompEnd = () => {
+      isComposingRef.current = false;
+      window.requestAnimationFrame(tryTriggerAfterIme);
+    };
+    const onKeyDownCapture = (e: KeyboardEvent) => {
+      if (
+        editor.suggestionMenus.shown &&
+        e.key === 'Enter' &&
+        (e.isComposing || e.keyCode === 229 || isComposingRef.current)
+      ) {
+        // 阻止 BlockNote 联想菜单抢先消费中文输入法确认回车，让 IME 正常上屏中文
+        e.stopImmediatePropagation();
+      }
+    };
+
+    dom.addEventListener('compositionstart', onCompStart);
+    dom.addEventListener('compositionend', onCompEnd);
+    dom.addEventListener('keydown', onKeyDownCapture, true);
+    return () => {
+      dom.removeEventListener('compositionstart', onCompStart);
+      dom.removeEventListener('compositionend', onCompEnd);
+      dom.removeEventListener('keydown', onKeyDownCapture, true);
     };
   }, [editor]);
 
@@ -537,7 +599,7 @@ function InnerBlockNoteEditor({
     controllerRef.current?.markDirty();
   }, [editor]);
 
-  /** 自定义 `/` 斜杠菜单项（纯净单语展示，同时保留双语搜索别名） */
+  /** 自定义 `/` 斜杠菜单项（纯净单语展示，支持中英/全拼/简拼筛选且抗 IME 拼音预编辑误关闭） */
   const getSlashMenuItems = useCallback(
     async (query: string): Promise<DefaultReactSuggestionItem[]> => {
       const defaults = getDefaultReactSlashMenuItems(editor);
@@ -548,7 +610,7 @@ function InnerBlockNoteEditor({
           subtext: t.slashSubPageSub,
           group: t.slashGroupWorkspace,
           icon: <FilePlus2 size={16} />,
-          aliases: ['page', 'subpage', '页面', '子页面', 'ym', 'zym'],
+          aliases: ['page', 'subpage', '页面', '子页面', 'yemian', 'ziyemian', 'ym', 'zym'],
           onItemClick: () => {
             void insertSubPageAtCursor(true);
           },
@@ -558,7 +620,7 @@ function InnerBlockNoteEditor({
           subtext: t.slashInlineDbSub,
           group: t.slashGroupWorkspace,
           icon: <Database size={16} />,
-          aliases: ['db', 'database', '数据库', 'sjk', '看板'],
+          aliases: ['db', 'database', '数据库', 'shujuku', 'sjk', '看板', 'kanban'],
           onItemClick: () => {
             void insertInlineDatabaseAtCursor();
           },
@@ -568,7 +630,7 @@ function InnerBlockNoteEditor({
           subtext: t.slashLinkedViewSub,
           group: t.slashGroupWorkspace,
           icon: <Link2 size={16} />,
-          aliases: ['linked', 'view', '关联', '关联视图', '引用视图', 'glst'],
+          aliases: ['linked', 'view', '关联', '关联视图', '引用视图', 'guanlian', 'glst'],
           onItemClick: () => {
             insertLinkedViewAtCursor();
           },
@@ -578,9 +640,14 @@ function InnerBlockNoteEditor({
           subtext: t.slashMentionSub,
           group: t.slashGroupWorkspace,
           icon: <AtSign size={16} />,
-          aliases: ['mention', 'link', '双链', '引用', 'tj'],
+          aliases: ['mention', 'link', '双链', '引用', 'shuanglian', 'lianjie', 'tj'],
           onItemClick: () => {
-            editor.insertInlineContent(['@']);
+            window.setTimeout(() => {
+              editor.openSuggestionMenu('@', {
+                deleteTriggerCharacter: true,
+                ignoreQueryLength: true,
+              });
+            }, 0);
           },
         },
         {
@@ -588,7 +655,7 @@ function InnerBlockNoteEditor({
           subtext: t.slashQuoteSub,
           group: t.slashGroupWorkspace,
           icon: <Quote size={16} />,
-          aliases: ['quote', 'blockquote', '引用', '引用块', 'yy'],
+          aliases: ['quote', 'blockquote', '引用', '引用块', 'yinyong', 'yinyongkuai', 'yy'],
           onItemClick: () => {
             const currentBlock = editor.getTextCursorPosition().block;
             editor.updateBlock(currentBlock, { type: 'quote' });
@@ -598,43 +665,131 @@ function InnerBlockNoteEditor({
       ];
 
       const allItems = [...customItems, ...defaults];
-      if (!query.trim()) return allItems;
-      return filterSuggestionItems(allItems, query);
+      const norm = query.replace(/['\s]+/g, '').toLowerCase();
+      if (!norm) return allItems;
+
+      const filtered = allItems.filter((item) => {
+        if (item.title.toLowerCase().includes(norm)) return true;
+        if (item.subtext && item.subtext.toLowerCase().includes(norm)) return true;
+        if (item.aliases?.some((a) => a.toLowerCase().includes(norm))) return true;
+        return false;
+      });
+
+      // 中文输入法拼音预编辑期间若暂未匹配，保持列表非空避免 BlockNote 连续 3 字符无匹配自动销毁菜单
+      if (filtered.length === 0 && isComposingRef.current) {
+        return allItems;
+      }
+      return filtered.length > 0 ? filtered : filterSuggestionItems(allItems, norm);
     },
     [editor, insertSubPageAtCursor, insertInlineDatabaseAtCursor, insertLinkedViewAtCursor, t],
   );
 
-  /** `@` 双向链接菜单项（支持模糊筛选与快速新建顶层页面并引用） */
+  /** `@` 双向链接菜单项（融合本地目录与后端 CJK FTS5 全库检索，支持页面、数据库与数据库行文档） */
   const getMentionItems = useCallback(
     async (query: string): Promise<DefaultReactSuggestionItem[]> => {
       const navItems = useWorkspaceStore.getState().navItems;
-      const q = query.trim().toLowerCase();
+      const trimmed = query.replace(/[']+/g, '').trim();
+      const q = trimmed.toLowerCase();
+      const isPinyinPreedit = isComposingRef.current && /^[a-zA-Z'\s]+$/.test(query);
 
-      const matched = navItems
-        .filter((n) => n.id !== page.id)
-        .filter((n) => !q || n.title.toLowerCase().includes(q));
+      const seenPageIds = new Set<string>([page.id]);
+      const items: DefaultReactSuggestionItem[] = [];
 
-      const items: DefaultReactSuggestionItem[] = matched.slice(0, 12).map((n) => ({
-        title: n.title,
-        subtext: n.type === 'database' ? t.mentionTypeDb : t.mentionTypePage,
-        group: t.mentionGroupWorkspace,
-        icon: <BlockIcon icon={n.icon} fallback={n.type} size={15} />,
-        onItemClick: () => {
-          editor.insertInlineContent([
-            {
-              type: 'pageMention',
-              props: { pageId: n.id, title: n.title, icon: n.icon },
-            },
-            ' ',
-          ]);
-          controllerRef.current?.markDirty();
-        },
-      }));
+      const pushMentionCandidate = (cand: {
+        id: string;
+        title: string;
+        icon: string;
+        fallback: 'page' | 'database';
+        subtext: string;
+      }) => {
+        if (seenPageIds.has(cand.id)) return;
+        seenPageIds.add(cand.id);
+        items.push({
+          title: cand.title || t.untitled,
+          subtext: cand.subtext,
+          group: t.mentionGroupWorkspace,
+          icon: <BlockIcon icon={cand.icon} fallback={cand.fallback} size={15} />,
+          onItemClick: () => {
+            editor.insertInlineContent([
+              {
+                type: 'pageMention',
+                props: { pageId: cand.id, title: cand.title || t.untitled, icon: cand.icon },
+              },
+              ' ',
+            ]);
+            controllerRef.current?.markDirty();
+          },
+        });
+      };
 
-      // 若输入了尚不存在的标题，提供「快速新建顶层页面并建立双链」（不污染当前页正文块树）
-      const trimmed = query.trim();
-      const exactExists = navItems.some((n) => n.title.toLowerCase() === q);
-      if (trimmed.length > 0 && !exactExists) {
+      // 1. 先匹配侧边栏页面与数据库（零延迟）
+      for (const n of navItems) {
+        if (n.id === page.id) continue;
+        if (!q || n.title.toLowerCase().includes(q)) {
+          pushMentionCandidate({
+            id: n.id,
+            title: n.title,
+            icon: n.icon,
+            fallback: n.type,
+            subtext: n.type === 'database' ? t.mentionTypeDb : t.mentionTypePage,
+          });
+        }
+        if (items.length >= 12) break;
+      }
+
+      // 2. 有关键词时调用 Rust FTS5 全库搜索，覆盖数据库行记录文档及正文关键词命中
+      if (trimmed.length > 0) {
+        try {
+          const hits = await apiClient.searchBlocks(trimmed, 24);
+          for (const hit of hits) {
+            if (items.length >= 16) break;
+            if (!hit.page_id || seenPageIds.has(hit.page_id)) continue;
+            const navMatch = navItems.find((n) => n.id === hit.page_id);
+            const fallback: 'page' | 'database' =
+              navMatch?.type ?? (hit.block_type === 'database' ? 'database' : 'page');
+            const kindLabel =
+              fallback === 'database'
+                ? t.mentionTypeDb
+                : navMatch
+                  ? t.mentionTypePage
+                  : locale === 'zh'
+                    ? '数据库文档'
+                    : 'Record';
+            const cleanSnippet = hit.snippet
+              ? hit.snippet.replace(/<\/?mark>/g, '').replace(/\s+/g, ' ').trim().slice(0, 36)
+              : '';
+            pushMentionCandidate({
+              id: hit.page_id,
+              title: navMatch?.title || hit.page_title || t.untitled,
+              icon: navMatch?.icon || hit.page_icon || 'icon:file-text',
+              fallback,
+              subtext: cleanSnippet ? `${kindLabel} · ${cleanSnippet}` : kindLabel,
+            });
+          }
+        } catch (err) {
+          console.error('[MentionSearch] searchBlocks failed:', err);
+        }
+      }
+
+      // 拼音预编辑期间无命中时保留工作区列表，避免误关菜单或闪现拼音新建项
+      if (items.length === 0 && isPinyinPreedit) {
+        for (const n of navItems.slice(0, 12)) {
+          if (n.id === page.id) continue;
+          pushMentionCandidate({
+            id: n.id,
+            title: n.title,
+            icon: n.icon,
+            fallback: n.type,
+            subtext: n.type === 'database' ? t.mentionTypeDb : t.mentionTypePage,
+          });
+        }
+      }
+
+      // 若输入了尚不存在的标题（且非拼音预编辑态），提供「快速新建顶层页面并建立双链」
+      const exactExists =
+        navItems.some((n) => n.title.toLowerCase() === q) ||
+        items.some((it) => it.title.toLowerCase() === q);
+      if (!isPinyinPreedit && trimmed.length > 0 && !exactExists) {
         items.push({
           title: t.mentionCreateTitle(trimmed),
           subtext: t.mentionCreateSub,
@@ -657,7 +812,7 @@ function InnerBlockNoteEditor({
                     page_id: newId,
                     type: 'page',
                     rank: generateKeyBetween(lastRank, null),
-                    content: { title: trimmed, icon: '📄' },
+                    content: { title: trimmed, icon: 'icon:file-text' },
                     plain_text: trimmed,
                     mentions: [],
                   },
@@ -668,7 +823,7 @@ function InnerBlockNoteEditor({
               editor.insertInlineContent([
                 {
                   type: 'pageMention',
-                  props: { pageId: newId, title: trimmed, icon: '📄' },
+                  props: { pageId: newId, title: trimmed, icon: 'icon:file-text' },
                 },
                 ' ',
               ]);
@@ -680,7 +835,7 @@ function InnerBlockNoteEditor({
 
       return items;
     },
-    [editor, page.id, refreshNav],
+    [editor, locale, page.id, refreshNav, t],
   );
 
   return (
