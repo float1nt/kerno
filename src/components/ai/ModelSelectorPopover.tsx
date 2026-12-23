@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Activity,
+  Brain,
   Check,
   ChevronDown,
   Loader2,
@@ -10,7 +11,11 @@ import {
   Settings,
   X,
 } from 'lucide-react';
-import type { AgentProbeResult, AgentProviderInfo } from '../../../shared/types';
+import type {
+  AgentModelOption,
+  AgentProbeResult,
+  AgentProviderInfo,
+} from '../../../shared/types';
 import { useI18n } from '../../i18n';
 
 export type ProviderStatusTone = 'verified' | 'ready' | 'warn' | 'error' | 'unknown' | 'missing';
@@ -19,6 +24,32 @@ export interface ProviderVisualStatus {
   tone: ProviderStatusTone;
   label: string;
   detail?: string;
+}
+
+export function formatEffortLabel(effort: string, locale: 'zh' | 'en'): string {
+  switch (effort) {
+    case 'low':
+      return locale === 'zh' ? '低' : 'Low';
+    case 'medium':
+      return locale === 'zh' ? '中' : 'Med';
+    case 'high':
+      return locale === 'zh' ? '高' : 'High';
+    case 'xhigh':
+      return locale === 'zh' ? '极高' : 'XHigh';
+    default:
+      return effort;
+  }
+}
+
+export function resolveEffectiveEffort(
+  modelOpt: AgentModelOption | undefined,
+  selectedEffort: string,
+): string {
+  if (!modelOpt || modelOpt.efforts.length === 0) return '';
+  if (selectedEffort && modelOpt.efforts.includes(selectedEffort)) {
+    return selectedEffort;
+  }
+  return modelOpt.default_effort || modelOpt.efforts[0] || '';
 }
 
 export function getProviderVisualStatus(
@@ -47,7 +78,10 @@ export function getProviderVisualStatus(
     if (probe.ok) {
       return {
         tone: 'verified',
-        label: locale === 'zh' ? `已实测 · ${(probe.latency_ms / 1000).toFixed(1)}s` : `Verified · ${(probe.latency_ms / 1000).toFixed(1)}s`,
+        label:
+          locale === 'zh'
+            ? `已实测 · ${(probe.latency_ms / 1000).toFixed(1)}s`
+            : `Verified · ${(probe.latency_ms / 1000).toFixed(1)}s`,
         detail: probe.detail,
       };
     }
@@ -114,10 +148,12 @@ interface ModelSelectorPopoverProps {
   providers: AgentProviderInfo[];
   activeProviderId: string;
   activeModelId: string;
+  activeEffort: string;
   probeResults: Record<string, AgentProbeResult>;
   probingProvider: string | null;
   disabled?: boolean;
-  onSelect: (providerId: string, modelId: string) => void;
+  onSelect: (providerId: string, modelId: string, effort?: string) => void;
+  onChangeEffort: (effort: string) => void;
   onProbe: (providerId: string, modelId?: string) => Promise<void>;
   onRescan: () => Promise<void>;
   onOpenSettings: () => void;
@@ -134,10 +170,12 @@ export function ModelSelectorPopover({
   providers,
   activeProviderId,
   activeModelId,
+  activeEffort,
   probeResults,
   probingProvider,
   disabled = false,
   onSelect,
+  onChangeEffort,
   onProbe,
   onRescan,
   onOpenSettings,
@@ -162,36 +200,39 @@ export function ModelSelectorPopover({
     locale,
   );
 
-  const effectiveModelId = useMemo(() => {
-    if (!activeProvider) return activeModelId;
-    if (activeModelId && activeProvider.models.some((m) => m.id === activeModelId)) {
-      return activeModelId;
+  const activeModelOption = useMemo(() => {
+    if (!activeProvider) return undefined;
+    if (activeModelId) {
+      const exact = activeProvider.models.find((m) => m.id === activeModelId);
+      if (exact) return exact;
     }
-    if (activeModelId) return activeModelId;
-    return activeProvider.default_model || activeProvider.models[0]?.id || '';
+    return activeProvider.models.find((m) => m.is_default) ?? activeProvider.models[0];
   }, [activeProvider, activeModelId]);
+
+  const effectiveModelId = activeModelOption?.id ?? activeModelId;
+  const effectiveEffort = resolveEffectiveEffort(activeModelOption, activeEffort);
+  const supportedEfforts = activeModelOption?.efforts ?? [];
 
   const effectiveModelLabel = useMemo(() => {
     if (!activeProvider) return effectiveModelId || (locale === 'zh' ? '默认' : 'Default');
     if (activeProvider.id === 'custom') {
       return locale === 'zh' ? '自定义命令' : 'Custom CLI';
     }
-    const found = activeProvider.models.find((m) => m.id === effectiveModelId);
-    if (found) {
-      return found.label.replace(/\s*\(默认\)|\s*\(Default\)/gi, '');
+    if (activeModelOption) {
+      return activeModelOption.label.replace(/\s*\(配置默认\)|\s*\(默认\)|\s*\(Default\)/gi, '');
     }
     return effectiveModelId || (locale === 'zh' ? '默认模型' : 'Default');
-  }, [activeProvider, effectiveModelId, locale]);
+  }, [activeProvider, activeModelOption, effectiveModelId, locale]);
 
   const updatePosition = () => {
     const el = triggerRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const width = Math.min(340, window.innerWidth - 20);
+    const width = Math.min(344, window.innerWidth - 20);
     const left = Math.max(10, Math.min(rect.left, window.innerWidth - width - 10));
     const spaceAbove = rect.top;
     const spaceBelow = window.innerHeight - rect.bottom;
-    if (spaceAbove >= 260 || spaceAbove >= spaceBelow) {
+    if (spaceAbove >= 280 || spaceAbove >= spaceBelow) {
       setCoords({ left, bottom: window.innerHeight - rect.top + 8, width });
     } else {
       setCoords({ left, top: rect.bottom + 8, width });
@@ -234,7 +275,6 @@ export function ModelSelectorPopover({
 
   const filteredProviders = useMemo(() => {
     const q = query.trim().toLowerCase();
-    // 排序：已验证 / 已登录的排在最前面，未安装和自定义排后
     const score = (p: AgentProviderInfo): number => {
       if (p.id === 'custom') return 90;
       if (!p.installed) return 80;
@@ -278,8 +318,15 @@ export function ModelSelectorPopover({
     }
   };
 
+  const handleCycleEffort = () => {
+    if (supportedEfforts.length < 2) return;
+    const idx = supportedEfforts.indexOf(effectiveEffort);
+    const next = supportedEfforts[(idx + 1) % supportedEfforts.length];
+    onChangeEffort(next);
+  };
+
   return (
-    <>
+    <div className="agent-model-controls">
       <button
         ref={triggerRef}
         type="button"
@@ -303,6 +350,23 @@ export function ModelSelectorPopover({
         <span className="agent-model-trigger-name">{effectiveModelLabel}</span>
         <ChevronDown size={12} className="agent-model-trigger-caret" />
       </button>
+
+      {supportedEfforts.length > 0 && effectiveEffort && (
+        <button
+          type="button"
+          className="agent-effort-pill"
+          disabled={disabled}
+          title={
+            locale === 'zh'
+              ? `推理强度：${formatEffortLabel(effectiveEffort, locale)}（点击循环切换，也可在模型面板中直接点选）`
+              : `Reasoning effort: ${formatEffortLabel(effectiveEffort, locale)} (click to cycle)`
+          }
+          onClick={handleCycleEffort}
+        >
+          <Brain size={11} />
+          <span>{formatEffortLabel(effectiveEffort, locale)}</span>
+        </button>
+      )}
 
       {open &&
         coords &&
@@ -411,12 +475,14 @@ export function ModelSelectorPopover({
                           type="button"
                           className={`agent-model-item ${activeProviderId === 'custom' ? 'active' : ''}`}
                           onClick={() => {
-                            onSelect('custom', '');
+                            onSelect('custom', '', '');
                             setOpen(false);
                           }}
                         >
                           <span className="agent-model-item-label">
-                            {locale === 'zh' ? '使用设置中的自定义 CLI 命令' : 'Use custom CLI command'}
+                            {locale === 'zh'
+                              ? '使用设置中的自定义 CLI 命令'
+                              : 'Use custom CLI command'}
                           </span>
                           {activeProviderId === 'custom' && <Check size={13} />}
                         </button>
@@ -429,15 +495,17 @@ export function ModelSelectorPopover({
                           {p.models.map((m) => {
                             const isSelected =
                               activeProviderId === p.id &&
-                              (effectiveModelId === m.id ||
-                                (!activeModelId && m.is_default));
+                              (effectiveModelId === m.id || (!activeModelId && m.is_default));
                             return (
                               <button
                                 key={`${p.id}:${m.id}`}
                                 type="button"
                                 className={`agent-model-item ${isSelected ? 'active' : ''}`}
                                 onClick={() => {
-                                  onSelect(p.id, m.is_default && m.id === p.default_model ? '' : m.id);
+                                  const nextModelId =
+                                    m.is_default && m.id === p.default_model ? '' : m.id;
+                                  const nextEffort = resolveEffectiveEffort(m, activeEffort);
+                                  onSelect(p.id, nextModelId, nextEffort);
                                   setOpen(false);
                                 }}
                               >
@@ -459,9 +527,32 @@ export function ModelSelectorPopover({
               )}
             </div>
 
+            {supportedEfforts.length > 0 && (
+              <div className="agent-effort-bar">
+                <span className="agent-effort-bar-label">
+                  <Brain size={12} />
+                  <span>{locale === 'zh' ? '推理强度' : 'Effort'}</span>
+                </span>
+                <div className="agent-effort-seg">
+                  {supportedEfforts.map((lv) => (
+                    <button
+                      key={lv}
+                      type="button"
+                      className={`agent-effort-seg-btn ${effectiveEffort === lv ? 'active' : ''}`}
+                      onClick={() => onChangeEffort(lv)}
+                    >
+                      {formatEffortLabel(lv, locale)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="agent-model-pop-foot">
               <span className="agent-model-pop-hint">
-                {locale === 'zh' ? '基于 ACP / 原生 JSONL 调度本机 CLI' : 'Dispatches local CLIs via ACP / JSONL'}
+                {locale === 'zh'
+                  ? '基于 ACP / 原生 JSONL 调度本机 CLI'
+                  : 'Dispatches local CLIs via ACP / JSONL'}
               </span>
               <button
                 type="button"
@@ -478,6 +569,6 @@ export function ModelSelectorPopover({
           </div>,
           document.body,
         )}
-    </>
+    </div>
   );
 }

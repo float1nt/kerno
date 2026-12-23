@@ -445,6 +445,10 @@ pub struct AgentModelOption {
     pub id: String,
     pub label: String,
     pub is_default: bool,
+    #[serde(default)]
+    pub efforts: Vec<String>,
+    #[serde(default)]
+    pub default_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -485,6 +489,8 @@ pub struct AgentRunRequest {
     pub selected_text: Option<String>,
     pub working_dir: Option<String>,
     pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

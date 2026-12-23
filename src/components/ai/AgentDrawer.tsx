@@ -32,8 +32,10 @@ import { ICON_SIZE } from '../../styles/tokens';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import { BlockIcon } from '../icons/BlockIcon';
 import {
+  formatEffortLabel,
   getProviderVisualStatus,
   ModelSelectorPopover,
+  resolveEffectiveEffort,
   shortProviderName,
 } from './ModelSelectorPopover';
 
@@ -73,6 +75,8 @@ export function AgentDrawer() {
   const aiMode = useWorkspaceStore((s) => s.aiMode);
   const setAiMode = useWorkspaceStore((s) => s.setAiMode);
   const aiModel = useWorkspaceStore((s) => s.aiModel);
+  const aiEffort = useWorkspaceStore((s) => s.aiEffort);
+  const setAiEffort = useWorkspaceStore((s) => s.setAiEffort);
   const selectAiProviderAndModel = useWorkspaceStore((s) => s.selectAiProviderAndModel);
   const aiCustomCommand = useWorkspaceStore((s) => s.aiCustomCommand);
   const selectedText = useWorkspaceStore((s) => s.aiSelectedText);
@@ -208,7 +212,20 @@ export function AgentDrawer() {
     aiProbeResults[resolvedProviderId],
     locale,
   );
-  const effectiveModelId = aiModel || resolvedProvider?.default_model || '';
+  const activeModelOption = useMemo(() => {
+    if (!resolvedProvider) return undefined;
+    if (aiModel) {
+      const found = resolvedProvider.models.find((m) => m.id === aiModel);
+      if (found) return found;
+    }
+    return resolvedProvider.models.find((m) => m.is_default) ?? resolvedProvider.models[0];
+  }, [resolvedProvider, aiModel]);
+  const effectiveModelLabel =
+    activeModelOption?.label.replace(/\s*\(配置默认\)|\s*\(默认\)|\s*\(Default\)/gi, '') ||
+    aiModel ||
+    resolvedProvider?.default_model ||
+    (locale === 'zh' ? '默认' : 'Default');
+  const effectiveEffort = resolveEffectiveEffort(activeModelOption, aiEffort);
 
   // 若当前选中的引擎未登录或实测异常，找一个可用引擎提供一键切换
   const readyFallback = providers.find(
@@ -244,11 +261,11 @@ export function AgentDrawer() {
             'Verify this page against the bound local repo',
           ];
 
-  const handleSelectModel = (providerId: string, modelId: string) => {
+  const handleSelectModel = (providerId: string, modelId: string, effort?: string) => {
     if (providerId !== resolvedProviderId) {
       setSessionId(null);
     }
-    selectAiProviderAndModel(providerId, modelId);
+    selectAiProviderAndModel(providerId, modelId, effort);
   };
 
   const handleProbe = async (providerId: string, modelId?: string) => {
@@ -294,7 +311,9 @@ export function AgentDrawer() {
         resolvedProviderId,
         resolvedProvider?.name ?? resolvedProviderId,
       ),
-      modelLabel: effectiveModelId || (locale === 'zh' ? '默认' : 'Default'),
+      modelLabel: effectiveEffort
+        ? `${effectiveModelLabel} · ${formatEffortLabel(effectiveEffort, locale)}`
+        : effectiveModelLabel,
       mode: aiMode,
       prompt: text,
       targetId: activeId,
@@ -329,6 +348,7 @@ export function AgentDrawer() {
         selected_text: card.selectedText ?? null,
         working_dir: boundCwd || null,
         model: aiModel || null,
+        effort: effectiveEffort || null,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -795,10 +815,12 @@ export function AgentDrawer() {
               providers={providers}
               activeProviderId={resolvedProviderId}
               activeModelId={aiModel}
+              activeEffort={aiEffort}
               probeResults={aiProbeResults}
               probingProvider={probingProvider}
               disabled={Boolean(activeRun)}
               onSelect={handleSelectModel}
+              onChangeEffort={setAiEffort}
               onProbe={handleProbe}
               onRescan={loadProviders}
               onOpenSettings={() => setSettingsOpen(true)}

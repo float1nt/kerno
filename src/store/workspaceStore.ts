@@ -95,6 +95,7 @@ interface WorkspaceState {
   aiProvider: string;
   aiMode: AgentMode;
   aiModel: string;
+  aiEffort: string;
   aiCustomCommand: string;
   aiSelectedText: string;
   aiWorkingDirs: Record<string, string>;
@@ -134,7 +135,8 @@ interface WorkspaceState {
   setAiProvider: (provider: string) => void;
   setAiMode: (mode: AgentMode) => void;
   setAiModel: (model: string) => void;
-  selectAiProviderAndModel: (provider: string, model: string) => void;
+  setAiEffort: (effort: string) => void;
+  selectAiProviderAndModel: (provider: string, model: string, effort?: string) => void;
   setAiCustomCommand: (cmd: string) => void;
   setAiSelectedText: (text: string) => void;
   setAiWorkingDir: (targetId: string, dir: string) => void;
@@ -173,6 +175,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   aiProvider: loadPref<string>('kerno:aiProvider', 'auto'),
   aiMode: loadPref<AgentMode>('kerno:aiMode', 'edit'),
   aiModel: loadPref<string>('kerno:aiModel', ''),
+  aiEffort: loadPref<string>('kerno:aiEffort', ''),
   aiCustomCommand: loadPref<string>('kerno:aiCustomCommand', ''),
   aiSelectedText: '',
   aiWorkingDirs: (() => {
@@ -781,12 +784,24 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({ aiModel: model });
   },
 
-  selectAiProviderAndModel(provider, model) {
+  setAiEffort(effort) {
+    try {
+      localStorage.setItem('kerno:aiEffort', effort);
+    } catch {}
+    set({ aiEffort: effort });
+  },
+
+  selectAiProviderAndModel(provider, model, effort) {
     try {
       localStorage.setItem('kerno:aiProvider', provider);
       localStorage.setItem('kerno:aiModel', model);
+      if (effort !== undefined) localStorage.setItem('kerno:aiEffort', effort);
     } catch {}
-    set({ aiProvider: provider, aiModel: model });
+    set((s) => ({
+      aiProvider: provider,
+      aiModel: model,
+      aiEffort: effort !== undefined ? effort : s.aiEffort,
+    }));
   },
 
   setAiCustomCommand(cmd) {

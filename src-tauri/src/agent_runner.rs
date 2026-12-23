@@ -191,21 +191,203 @@ fn model_cache() -> &'static Mutex<HashMap<String, Vec<AgentModelOption>>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn parse_codex_default_model() -> Option<String> {
-    let path = user_home_dir()?.join(".codex").join("config.toml");
-    let raw = std::fs::read_to_string(path).ok()?;
+fn parse_codex_config() -> (Option<String>, Option<String>) {
+    let Some(path) = user_home_dir().map(|h| h.join(".codex").join("config.toml")) else {
+        return (None, None);
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return (None, None);
+    };
+    let mut model = None;
+    let mut effort = None;
     for line in raw.lines() {
         let trimmed = line.trim();
-        if trimmed.starts_with("model") && !trimmed.starts_with("model_") {
+        if model.is_none() && trimmed.starts_with("model") && !trimmed.starts_with("model_") {
             if let Some((_, rhs)) = trimmed.split_once('=') {
                 let val = rhs.trim().trim_matches('"').trim_matches('\'');
                 if !val.is_empty() {
-                    return Some(val.to_string());
+                    model = Some(val.to_string());
+                }
+            }
+        } else if effort.is_none() && trimmed.starts_with("model_reasoning_effort") {
+            if let Some((_, rhs)) = trimmed.split_once('=') {
+                let val = rhs.trim().trim_matches('"').trim_matches('\'').to_lowercase();
+                if matches!(val.as_str(), "low" | "medium" | "high" | "xhigh") {
+                    effort = Some(val);
                 }
             }
         }
     }
+    (model, effort)
+}
+
+fn split_effort_suffix(id: &str) -> Option<(&str, &'static str)> {
+    // 注意先匹配 `-xhigh` 再匹配 `-high`
+    for (suffix, level) in [
+        ("-xhigh", "xhigh"),
+        ("-high", "high"),
+        ("-medium", "medium"),
+        ("-low", "low"),
+    ] {
+        if let Some(base) = id.strip_suffix(suffix) {
+            if !base.is_empty() {
+                return Some((base, level));
+            }
+        }
+    }
     None
+}
+
+fn strip_effort_label(label: &str) -> String {
+    let trimmed = label.trim();
+    for suffix in ["(XHigh)", "(High)", "(Medium)", "(Low)", "(xhigh)", "(high)", "(medium)", "(low)"] {
+        if let Some(base) = trimmed.strip_suffix(suffix) {
+            return base.trim().to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+fn sort_efforts_canonical(efforts: &mut Vec<String>) {
+    let rank = |e: &str| match e {
+        "low" => 0,
+        "medium" => 1,
+        "high" => 2,
+        "xhigh" => 3,
+        _ => 4,
+    };
+    efforts.sort_by_key(|e| rank(e));
+    efforts.dedup();
+}
+
+/// 解析 `agy models` 输出并将 `-low/-medium/-high/-xhigh` 变体折叠为基础模型 + 独立 `efforts` 列表。
+pub fn parse_agy_models_stdout(stdout: &str) -> Vec<AgentModelOption> {
+    let mut order: Vec<String> = Vec::new();
+    let mut map: HashMap<String, AgentModelOption> = HashMap::new();
+
+    for raw_line in stdout.lines() {
+        let segment = raw_line.rsplit('\r').next().unwrap_or(raw_line).trim();
+        if segment.is_empty()
+            || segment.starts_with("Fetching")
+            || segment.starts_with("Available")
+        {
+            continue;
+        }
+        let Some((id_part, rest)) = segment.split_once(char::is_whitespace) else {
+            continue;
+        };
+        let id = id_part.trim();
+        let raw_label = rest.trim();
+        if id.is_empty()
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+        {
+            continue;
+        }
+
+        if let Some((base_id, level)) = split_effort_suffix(id) {
+            let base_label = strip_effort_label(if raw_label.is_empty() {
+                base_id
+            } else {
+                raw_label
+            });
+            let entry = map.entry(base_id.to_string()).or_insert_with(|| {
+                order.push(base_id.to_string());
+                AgentModelOption {
+                    id: base_id.to_string(),
+                    label: base_label,
+                    is_default: false,
+                    efforts: Vec::new(),
+                    default_effort: None,
+                }
+            });
+            if !entry.efforts.iter().any(|e| e == level) {
+                entry.efforts.push(level.to_string());
+            }
+        } else if !map.contains_key(id) {
+            order.push(id.to_string());
+            map.insert(
+                id.to_string(),
+                AgentModelOption {
+                    id: id.to_string(),
+                    label: if raw_label.is_empty() {
+                        id.to_string()
+                    } else {
+                        raw_label.to_string()
+                    },
+                    is_default: false,
+                    efforts: Vec::new(),
+                    default_effort: None,
+                },
+            );
+        }
+    }
+
+    let mut out = vec![AgentModelOption {
+        id: "".into(),
+        label: "默认模型 (Antigravity 配置)".into(),
+        is_default: true,
+        efforts: vec![
+            "low".into(),
+            "medium".into(),
+            "high".into(),
+            "xhigh".into(),
+        ],
+        default_effort: Some("medium".into()),
+    }];
+
+    for key in order {
+        if let Some(mut item) = map.remove(&key) {
+            if !item.efforts.is_empty() {
+                sort_efforts_canonical(&mut item.efforts);
+                item.default_effort = if item.efforts.iter().any(|e| e == "medium") {
+                    Some("medium".into())
+                } else if item.efforts.iter().any(|e| e == "high") {
+                    Some("high".into())
+                } else {
+                    item.efforts.first().cloned()
+                };
+            }
+            out.push(item);
+        }
+    }
+    out
+}
+
+/// 将前端传入的 `(基础模型 ID, 推理强度)` 映射为 `agy` 实际可接受的 `(--model, --effort)` 参数。
+pub fn resolve_agy_cli_model_args(
+    model: Option<&str>,
+    effort: Option<&str>,
+    known_models: &[AgentModelOption],
+) -> (Option<String>, Option<String>) {
+    let m = model.map(str::trim).filter(|s| !s.is_empty());
+    let e = effort.map(str::trim).filter(|s| !s.is_empty());
+
+    let Some(base) = m else {
+        return (None, e.map(|s| s.to_string()));
+    };
+
+    // 若已自带 effort 后缀，原样透传
+    if split_effort_suffix(base).is_some() {
+        return (Some(base.to_string()), None);
+    }
+
+    if let Some(opt) = known_models.iter().find(|o| o.id == base) {
+        if !opt.efforts.is_empty() {
+            let chosen = e
+                .filter(|lv| opt.efforts.iter().any(|x| x == lv))
+                .map(|s| s.to_string())
+                .or_else(|| opt.default_effort.clone())
+                .or_else(|| opt.efforts.first().cloned());
+            if let Some(lv) = chosen {
+                return (Some(format!("{}-{}", base, lv)), None);
+            }
+        }
+        return (Some(base.to_string()), None);
+    }
+
+    (Some(base.to_string()), e.map(|s| s.to_string()))
 }
 
 fn discover_agy_models(bin: Option<&Path>, enriched_path: &str) -> (Option<String>, Vec<AgentModelOption>) {
@@ -215,14 +397,7 @@ fn discover_agy_models(bin: Option<&Path>, enriched_path: &str) -> (Option<Strin
         }
     }
 
-    let mut discovered: Vec<AgentModelOption> = vec![AgentModelOption {
-        id: "".into(),
-        label: "默认模型 (Antigravity 配置)".into(),
-        is_default: true,
-    }];
-    let mut seen: HashSet<String> = HashSet::new();
-
-    if let Some(exe) = bin {
+    let discovered = if let Some(exe) = bin {
         if let Ok(out) = Command::new(exe)
             .arg("models")
             .env("PATH", enriched_path)
@@ -230,41 +405,13 @@ fn discover_agy_models(bin: Option<&Path>, enriched_path: &str) -> (Option<Strin
             .stderr(Stdio::null())
             .output()
         {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            for raw_line in stdout.lines() {
-                let segment = raw_line.rsplit('\r').next().unwrap_or(raw_line).trim();
-                if segment.is_empty()
-                    || segment.starts_with("Fetching")
-                    || segment.starts_with("Available")
-                {
-                    continue;
-                }
-                let Some((id_part, rest)) = segment.split_once(char::is_whitespace) else {
-                    continue;
-                };
-                let id = id_part.trim();
-                let label = rest.trim();
-                if id.is_empty()
-                    || !id
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
-                {
-                    continue;
-                }
-                if seen.insert(id.to_string()) {
-                    discovered.push(AgentModelOption {
-                        id: id.to_string(),
-                        label: if label.is_empty() {
-                            id.to_string()
-                        } else {
-                            label.to_string()
-                        },
-                        is_default: false,
-                    });
-                }
-            }
+            parse_agy_models_stdout(&String::from_utf8_lossy(&out.stdout))
+        } else {
+            parse_agy_models_stdout("")
         }
-    }
+    } else {
+        parse_agy_models_stdout("")
+    };
 
     if let Ok(mut guard) = model_cache().lock() {
         guard.insert("agy".to_string(), discovered.clone());
@@ -273,7 +420,14 @@ fn discover_agy_models(bin: Option<&Path>, enriched_path: &str) -> (Option<Strin
 }
 
 fn discover_codex_models() -> (Option<String>, Vec<AgentModelOption>) {
-    let default_m = parse_codex_default_model();
+    let (default_m, default_effort) = parse_codex_config();
+    let codex_efforts = vec![
+        "low".to_string(),
+        "medium".to_string(),
+        "high".to_string(),
+        "xhigh".to_string(),
+    ];
+    let eff_def = default_effort.or_else(|| Some("high".to_string()));
     let mut models = Vec::new();
     let mut seen = HashSet::new();
 
@@ -283,6 +437,8 @@ fn discover_codex_models() -> (Option<String>, Vec<AgentModelOption>) {
             id: dm.clone(),
             label: format!("{} (配置默认)", dm),
             is_default: true,
+            efforts: codex_efforts.clone(),
+            default_effort: eff_def.clone(),
         });
     }
     for (id, label) in [
@@ -296,6 +452,8 @@ fn discover_codex_models() -> (Option<String>, Vec<AgentModelOption>) {
                 id: id.to_string(),
                 label: label.to_string(),
                 is_default: default_m.is_none() && models.is_empty(),
+                efforts: codex_efforts.clone(),
+                default_effort: eff_def.clone(),
             });
         }
     }
@@ -303,26 +461,40 @@ fn discover_codex_models() -> (Option<String>, Vec<AgentModelOption>) {
 }
 
 fn discover_claude_models() -> (Option<String>, Vec<AgentModelOption>) {
+    let claude_efforts = vec![
+        "low".to_string(),
+        "medium".to_string(),
+        "high".to_string(),
+        "xhigh".to_string(),
+    ];
     let models = vec![
         AgentModelOption {
             id: "".to_string(),
             label: "默认模型 (CLI 配置)".to_string(),
             is_default: true,
+            efforts: claude_efforts.clone(),
+            default_effort: Some("medium".to_string()),
         },
         AgentModelOption {
             id: "sonnet".to_string(),
             label: "Claude Sonnet".to_string(),
             is_default: false,
+            efforts: claude_efforts.clone(),
+            default_effort: Some("medium".to_string()),
         },
         AgentModelOption {
             id: "opus".to_string(),
             label: "Claude Opus".to_string(),
             is_default: false,
+            efforts: claude_efforts.clone(),
+            default_effort: Some("high".to_string()),
         },
         AgentModelOption {
             id: "haiku".to_string(),
             label: "Claude Haiku".to_string(),
             is_default: false,
+            efforts: vec![],
+            default_effort: None,
         },
     ];
     (Some("".to_string()), models)
@@ -346,7 +518,6 @@ fn discover_gemini_models(bin: Option<&Path>, enriched_path: &str) -> (Option<St
         {
             let stdout = String::from_utf8_lossy(&out.stdout);
             for line in stdout.lines() {
-                // 格式如 `gemini-2.5-pro (gemini-2.5-pro)` 或 `auto (Auto)`
                 if line.starts_with(' ') || line.trim().is_empty() || line.starts_with("Available") {
                     continue;
                 }
@@ -363,6 +534,8 @@ fn discover_gemini_models(bin: Option<&Path>, enriched_path: &str) -> (Option<St
                                 id.to_string()
                             },
                             is_default: is_def,
+                            efforts: vec![],
+                            default_effort: None,
                         });
                     }
                 }
@@ -372,9 +545,27 @@ fn discover_gemini_models(bin: Option<&Path>, enriched_path: &str) -> (Option<St
 
     if discovered.is_empty() {
         discovered = vec![
-            AgentModelOption { id: "auto".into(), label: "auto (自动路由)".into(), is_default: true },
-            AgentModelOption { id: "gemini-2.5-pro".into(), label: "gemini-2.5-pro".into(), is_default: false },
-            AgentModelOption { id: "gemini-3.5-flash".into(), label: "gemini-3.5-flash".into(), is_default: false },
+            AgentModelOption {
+                id: "auto".into(),
+                label: "auto (自动路由)".into(),
+                is_default: true,
+                efforts: vec![],
+                default_effort: None,
+            },
+            AgentModelOption {
+                id: "gemini-2.5-pro".into(),
+                label: "gemini-2.5-pro".into(),
+                is_default: false,
+                efforts: vec![],
+                default_effort: None,
+            },
+            AgentModelOption {
+                id: "gemini-3.5-flash".into(),
+                label: "gemini-3.5-flash".into(),
+                is_default: false,
+                efforts: vec![],
+                default_effort: None,
+            },
         ];
     }
 
@@ -395,6 +586,8 @@ fn discover_opencode_models(bin: Option<&Path>, enriched_path: &str) -> (Option<
         id: "".into(),
         label: "默认模型 (OpenCode 配置)".into(),
         is_default: true,
+        efforts: vec![],
+        default_effort: None,
     }];
     if let Some(exe) = bin {
         if let Ok(out) = Command::new(exe)
@@ -414,6 +607,8 @@ fn discover_opencode_models(bin: Option<&Path>, enriched_path: &str) -> (Option<
                     id: id.to_string(),
                     label: id.to_string(),
                     is_default: false,
+                    efforts: vec![],
+                    default_effort: None,
                 });
             }
         }
@@ -621,6 +816,8 @@ pub fn detect_agent_providers() -> Vec<AgentProviderInfo> {
                 id: "".into(),
                 label: "自定义命令".into(),
                 is_default: true,
+                efforts: vec![],
+                default_effort: None,
             }],
             supports_resume: false,
         },
@@ -739,8 +936,14 @@ pub fn probe_agent_provider(provider: &str, model: Option<&str>) -> AgentProbeRe
                 "--print-timeout",
                 "22s",
             ]);
-            if let Some(m) = model.filter(|s| !s.trim().is_empty()) {
-                cmd.args(["--model", m.trim()]);
+            let (_, agy_models) = discover_agy_models(Some(&bin), &enriched);
+            let (resolved_model, resolved_effort) =
+                resolve_agy_cli_model_args(model, Some("low"), &agy_models);
+            if let Some(m) = resolved_model {
+                cmd.args(["--model", &m]);
+            }
+            if let Some(ef) = resolved_effort {
+                cmd.args(["--effort", &ef]);
             }
             cmd.args(["-p", "Reply with only OK"])
                 .env("PATH", &enriched)
@@ -1839,10 +2042,17 @@ fn build_provider_command(
             if let Some(sid) = resume_id {
                 cmd.args(["--resume", sid]);
             }
-            if let Some(ref model) = req.model {
-                if !model.trim().is_empty() {
-                    cmd.args(["--model", model.trim()]);
-                }
+            let (_, agy_models) = discover_agy_models(Some(&bin), enriched_path);
+            let (resolved_model, resolved_effort) = resolve_agy_cli_model_args(
+                req.model.as_deref(),
+                req.effort.as_deref(),
+                &agy_models,
+            );
+            if let Some(m) = resolved_model {
+                cmd.args(["--model", &m]);
+            }
+            if let Some(ef) = resolved_effort {
+                cmd.args(["--effort", &ef]);
             }
             if let Some(ref cwd) = req.working_dir {
                 if !cwd.trim().is_empty() {
@@ -1897,6 +2107,12 @@ fn build_provider_command(
                     cmd.args(["-m", model.trim()]);
                 }
             }
+            if let Some(ref effort) = req.effort {
+                let ef = effort.trim();
+                if matches!(ef, "low" | "medium" | "high" | "xhigh") {
+                    cmd.args(["-c", &format!(r#"model_reasoning_effort="{}""#, ef)]);
+                }
+            }
             if resume_id.is_none() {
                 if let Some(ref cwd) = req.working_dir {
                     if !cwd.trim().is_empty() {
@@ -1927,6 +2143,12 @@ fn build_provider_command(
             if let Some(ref model) = req.model {
                 if !model.trim().is_empty() {
                     cmd.args(["--model", model.trim()]);
+                }
+            }
+            if let Some(ref effort) = req.effort {
+                let ef = effort.trim();
+                if matches!(ef, "low" | "medium" | "high" | "xhigh" | "max") {
+                    cmd.args(["--effort", ef]);
                 }
             }
             if let Some(ref cwd) = req.working_dir {
@@ -2364,6 +2586,47 @@ mod tests {
                 ParsedLine::Session("conv-agy-1".to_string()),
                 ParsedLine::Text("OK".to_string()),
             ]
+        );
+    }
+
+    #[test]
+    fn folds_agy_models_and_resolves_reasoning_effort() {
+        let sample = "\r⠋ Fetching available models...\rgemini-4-neon-high            Gemini Neon (High)\n\
+gemini-4-neon-xhigh           Gemini Neon (XHigh)\n\
+gemini-4-neon-medium          Gemini Neon (Medium)\n\
+gemini-4-neon-low             Gemini Neon (Low)\n\
+gemini-4-carbon-high          Gemini Carbon (High)\n\
+gemini-4-carbon-low           Gemini Carbon (Low)\n\
+gemini-pro-orchestrator-neon  Orchestrator (Neon)\n";
+
+        let models = parse_agy_models_stdout(sample);
+        // 默认模型 + Neon + Carbon + Orchestrator = 4 项（而不是 7 项）
+        assert_eq!(models.len(), 4);
+        let neon = models.iter().find(|m| m.id == "gemini-4-neon").unwrap();
+        assert_eq!(neon.label, "Gemini Neon");
+        assert_eq!(neon.efforts, vec!["low", "medium", "high", "xhigh"]);
+        assert_eq!(neon.default_effort.as_deref(), Some("medium"));
+
+        let carbon = models.iter().find(|m| m.id == "gemini-4-carbon").unwrap();
+        assert_eq!(carbon.efforts, vec!["low", "high"]);
+
+        let orch = models.iter().find(|m| m.id == "gemini-pro-orchestrator-neon").unwrap();
+        assert!(orch.efforts.is_empty());
+
+        // 基础模型 + 推理强度映射回真实 CLI 模型 ID
+        assert_eq!(
+            resolve_agy_cli_model_args(Some("gemini-4-neon"), Some("xhigh"), &models),
+            (Some("gemini-4-neon-xhigh".to_string()), None)
+        );
+        // Carbon 不支持 xhigh，安全回退到 carbon 默认强度 high
+        assert_eq!(
+            resolve_agy_cli_model_args(Some("gemini-4-carbon"), Some("xhigh"), &models),
+            (Some("gemini-4-carbon-high".to_string()), None)
+        );
+        // 默认模型 + 推理强度透传 --effort
+        assert_eq!(
+            resolve_agy_cli_model_args(Some(""), Some("high"), &models),
+            (None, Some("high".to_string()))
         );
     }
 

@@ -388,6 +388,8 @@ export interface AgentModelOption {
   id: string;
   label: string;
   is_default: boolean;
+  efforts: string[];
+  default_effort: string | null;
 }
 
 export interface AgentProviderInfo {
@@ -425,6 +427,7 @@ export interface AgentRunRequest {
   selected_text?: string | null;
   working_dir?: string | null;
   model?: string | null;
+  effort?: string | null;
 }
 
 export interface AgentAffectedItem {
