@@ -4,13 +4,13 @@ import {
   ChevronLeft,
   ChevronRight,
   CloudOff,
-  ListTree,
   Maximize2,
   Minimize2,
   Moon,
   Redo2,
   Save,
   Sun,
+  TableOfContents,
   Undo2,
 } from 'lucide-react';
 import type { ExternalChangePayload } from '../shared/types';
@@ -301,9 +301,10 @@ export function App() {
                   type="button"
                   className={`topbar-icon-btn ${tocOpen ? 'active' : ''}`}
                   title={tocOpen ? t.tocHide : t.tocShow}
+                  aria-label={tocOpen ? t.tocHide : t.tocShow}
                   onClick={toggleToc}
                 >
-                  <ListTree size={ICON_SIZE.md} />
+                  <TableOfContents size={ICON_SIZE.md} />
                 </button>
               )}
               <button
