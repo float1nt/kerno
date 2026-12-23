@@ -1,3 +1,4 @@
+mod agent_runner;
 mod assets;
 pub mod cli;
 mod commands;
@@ -213,6 +214,7 @@ pub fn run() {
             let data_dir = resolve_data_dir(app);
             let state = open_app_state(&data_dir, true)?;
             app.manage(state);
+            app.manage(agent_runner::AgentManager::new());
             spawn_external_change_watcher(app.handle().clone());
             Ok(())
         })
@@ -233,6 +235,11 @@ pub fn run() {
             commands::get_cli_info,
             commands::gc_assets,
             commands::upload_asset,
+            commands::detect_agent_providers,
+            commands::start_agent_run,
+            commands::cancel_agent_run,
+            commands::undo_agent_run,
+            commands::insert_agent_draft,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Kerno Tauri application");

@@ -1,7 +1,12 @@
 import { create } from 'zustand';
 import { v7 as uuidv7 } from 'uuid';
 import { generateKeyBetween, generateNKeysBetween } from 'fractional-indexing';
-import type { ExternalChangePayload, NavItem, TrashItem } from '../../shared/types';
+import type {
+  AgentMode,
+  ExternalChangePayload,
+  NavItem,
+  TrashItem,
+} from '../../shared/types';
 import { apiClient } from '../api/client';
 import type { SaveStatus } from '../editor/syncController';
 import { getMessages, type Locale } from '../i18n';
@@ -84,6 +89,14 @@ interface WorkspaceState {
   locale: Locale;
   fullWidth: boolean;
   tocOpen: boolean;
+  aiEnabled: boolean;
+  aiDrawerOpen: boolean;
+  aiProvider: string;
+  aiMode: AgentMode;
+  aiModel: string;
+  aiCustomCommand: string;
+  aiSelectedText: string;
+  aiWorkingDirs: Record<string, string>;
   saveStatus: SaveStatus;
   lastOpCount: number;
   toastMessage: string | null;
@@ -114,6 +127,14 @@ interface WorkspaceState {
   setLocale: (locale: Locale) => Promise<void>;
   toggleFullWidth: () => void;
   toggleToc: () => void;
+  setAiEnabled: (enabled: boolean) => void;
+  setAiDrawerOpen: (open: boolean, selectedText?: string) => void;
+  setAiProvider: (provider: string) => void;
+  setAiMode: (mode: AgentMode) => void;
+  setAiModel: (model: string) => void;
+  setAiCustomCommand: (cmd: string) => void;
+  setAiSelectedText: (text: string) => void;
+  setAiWorkingDir: (targetId: string, dir: string) => void;
   setSaveStatus: (status: SaveStatus, opCount?: number) => void;
   bumpDbVersion: (dbId: string) => void;
   showToast: (msg: string) => void;
@@ -143,6 +164,21 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   locale: loadPref<Locale>('kerno:locale', 'zh'),
   fullWidth: loadPref<string>('kerno:fullWidth', '0') === '1',
   tocOpen: loadPref<string>('kerno:tocOpen', '0') === '1',
+  aiEnabled: loadPref<string>('kerno:aiEnabled', '1') !== '0',
+  aiDrawerOpen: false,
+  aiProvider: loadPref<string>('kerno:aiProvider', 'auto'),
+  aiMode: loadPref<AgentMode>('kerno:aiMode', 'edit'),
+  aiModel: loadPref<string>('kerno:aiModel', ''),
+  aiCustomCommand: loadPref<string>('kerno:aiCustomCommand', ''),
+  aiSelectedText: '',
+  aiWorkingDirs: (() => {
+    try {
+      const raw = localStorage.getItem('kerno:aiWorkingDirs');
+      return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  })(),
   saveStatus: 'saved',
   lastOpCount: 0,
   toastMessage: null,
@@ -703,6 +739,64 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       localStorage.setItem('kerno:tocOpen', next ? '1' : '0');
     } catch {}
     set({ tocOpen: next });
+  },
+
+  setAiEnabled(enabled) {
+    try {
+      localStorage.setItem('kerno:aiEnabled', enabled ? '1' : '0');
+    } catch {}
+    set((s) => ({ aiEnabled: enabled, aiDrawerOpen: enabled ? s.aiDrawerOpen : false }));
+  },
+
+  setAiDrawerOpen(open, selectedText) {
+    set((s) => ({
+      aiDrawerOpen: s.aiEnabled ? open : false,
+      aiSelectedText: selectedText !== undefined ? selectedText : s.aiSelectedText,
+    }));
+  },
+
+  setAiProvider(provider) {
+    try {
+      localStorage.setItem('kerno:aiProvider', provider);
+    } catch {}
+    set({ aiProvider: provider });
+  },
+
+  setAiMode(mode) {
+    try {
+      localStorage.setItem('kerno:aiMode', mode);
+    } catch {}
+    set({ aiMode: mode });
+  },
+
+  setAiModel(model) {
+    try {
+      localStorage.setItem('kerno:aiModel', model);
+    } catch {}
+    set({ aiModel: model });
+  },
+
+  setAiCustomCommand(cmd) {
+    try {
+      localStorage.setItem('kerno:aiCustomCommand', cmd);
+    } catch {}
+    set({ aiCustomCommand: cmd });
+  },
+
+  setAiSelectedText(text) {
+    set({ aiSelectedText: text });
+  },
+
+  setAiWorkingDir(targetId, dir) {
+    set((s) => {
+      const next = { ...s.aiWorkingDirs };
+      if (dir.trim()) next[targetId] = dir.trim();
+      else delete next[targetId];
+      try {
+        localStorage.setItem('kerno:aiWorkingDirs', JSON.stringify(next));
+      } catch {}
+      return { aiWorkingDirs: next };
+    });
   },
 
   setSaveStatus(status, opCount) {

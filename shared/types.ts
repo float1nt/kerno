@@ -379,3 +379,60 @@ export interface GcAssetsResult {
   deleted_count: number;
   freed_bytes: number;
 }
+
+export type AgentMode = 'edit' | 'readonly';
+
+export interface AgentProviderInfo {
+  id: string;
+  name: string;
+  installed: boolean;
+  binary_path: string | null;
+  supports_stream_json: boolean;
+}
+
+export interface AgentRunRequest {
+  run_id?: string;
+  provider: string;
+  custom_command?: string | null;
+  prompt: string;
+  mode: AgentMode;
+  page_id?: string | null;
+  db_id?: string | null;
+  page_title?: string | null;
+  selected_text?: string | null;
+  working_dir?: string | null;
+  model?: string | null;
+}
+
+export interface AgentAffectedItem {
+  id: string;
+  title: string;
+  icon: string;
+  item_type: 'page' | 'database';
+}
+
+export interface AgentRunChanges {
+  tx_ids: string[];
+  op_count: number;
+  affected_items: AgentAffectedItem[];
+}
+
+export interface AgentStreamEvent {
+  run_id: string;
+  kind: 'started' | 'text' | 'tool' | 'stderr' | 'finished';
+  text?: string | null;
+  tool?: string | null;
+  exit_code?: number | null;
+  cancelled?: boolean | null;
+  changes?: AgentRunChanges | null;
+}
+
+export interface UndoAgentRunResult {
+  undone_tx_count: number;
+  reverted_ops: number;
+}
+
+export interface InsertDraftResult {
+  tx_id: string;
+  block_count: number;
+}

@@ -1,14 +1,19 @@
 use serde_json::Value;
 use tauri::{ipc::InvokeBody, State};
 
+use crate::agent_runner::{
+    append_markdown_draft, detect_agent_providers as detect_providers_impl, spawn_agent_run,
+    undo_agent_run_txs, AgentManager,
+};
 use crate::assets::{gc_assets as run_gc_assets, get_workspace_info as query_workspace_info, save_asset};
 use crate::db::AppState;
 use crate::markdown_io::{export_markdown_directory as run_export_md, import_markdown_files as run_import_md};
 use crate::models::{
-    ApplyOpsResult, BoardQueryResult, BoardQuerySpec, CliInfo, DatabaseRowOption, GcAssetsResult,
-    MarkdownExportResult, MarkdownImportAsset, MarkdownImportFile, MarkdownImportResult,
-    MutationOp, NavItem, PageBundle, SearchHit, TrashItem, UploadAssetResult, ViewQueryResult,
-    ViewQuerySpec, WorkspaceInfo,
+    AgentProviderInfo, AgentRunRequest, ApplyOpsResult, BoardQueryResult, BoardQuerySpec, CliInfo,
+    DatabaseRowOption, GcAssetsResult, InsertDraftResult, MarkdownExportResult,
+    MarkdownImportAsset, MarkdownImportFile, MarkdownImportResult, MutationOp, NavItem, PageBundle,
+    SearchHit, TrashItem, UndoAgentRunResult, UploadAssetResult, ViewQueryResult, ViewQuerySpec,
+    WorkspaceInfo,
 };
 use crate::mutation_engine::{apply_ops as exec_apply_ops, undo_tx as exec_undo_tx};
 use crate::query_compiler::{execute_board_view_query, execute_two_stage_view_query};
@@ -229,4 +234,42 @@ pub fn upload_asset(
         return Err("Asset exceeds 50MB limit".to_string());
     }
     save_asset(&state.assets_dir, bytes, ext).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn detect_agent_providers() -> Vec<AgentProviderInfo> {
+    detect_providers_impl()
+}
+
+#[tauri::command]
+pub fn start_agent_run(
+    app: tauri::AppHandle,
+    req: AgentRunRequest,
+) -> Result<String, String> {
+    spawn_agent_run(app, req).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn cancel_agent_run(
+    manager: State<'_, AgentManager>,
+    run_id: String,
+) -> Result<bool, String> {
+    manager.cancel(&run_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn undo_agent_run(
+    state: State<'_, AppState>,
+    tx_ids: Vec<String>,
+) -> Result<UndoAgentRunResult, String> {
+    undo_agent_run_txs(&state, &tx_ids).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn insert_agent_draft(
+    state: State<'_, AppState>,
+    page_id: String,
+    markdown: String,
+) -> Result<InsertDraftResult, String> {
+    append_markdown_draft(&state, &page_id, &markdown).map_err(|e| e.to_string())
 }

@@ -9,6 +9,7 @@ import {
   Moon,
   Redo2,
   Save,
+  Sparkles,
   Sun,
   TableOfContents,
   Undo2,
@@ -25,6 +26,8 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { PageEditor } from './editor/PageEditor';
 import { DatabaseView } from './components/DatabaseView';
 import { BlockIcon } from './components/icons/BlockIcon';
+import { AgentDrawer } from './components/ai/AgentDrawer';
+import { formatShortcut } from './utils/platform';
 
 export function App() {
   const init = useWorkspaceStore((s) => s.init);
@@ -69,6 +72,9 @@ export function App() {
   const toggleTheme = useWorkspaceStore((s) => s.toggleTheme);
   const toggleFullWidth = useWorkspaceStore((s) => s.toggleFullWidth);
   const toggleToc = useWorkspaceStore((s) => s.toggleToc);
+  const aiEnabled = useWorkspaceStore((s) => s.aiEnabled);
+  const aiDrawerOpen = useWorkspaceStore((s) => s.aiDrawerOpen);
+  const setAiDrawerOpen = useWorkspaceStore((s) => s.setAiDrawerOpen);
   const { locale, t } = useI18n();
 
   useEffect(() => {
@@ -153,6 +159,14 @@ export function App() {
         } else if (!e.shiftKey && keyLower === 's') {
           e.preventDefault();
           void handleManualSave();
+        } else if (!e.shiftKey && keyLower === 'j' && aiEnabled) {
+          e.preventDefault();
+          const sel = window.getSelection()?.toString().trim() ?? '';
+          if (aiDrawerOpen && !sel) {
+            setAiDrawerOpen(false);
+          } else {
+            setAiDrawerOpen(true, sel || undefined);
+          }
         } else if (activeType === 'database' && !inEditableInput && keyLower === 'z') {
           e.preventDefault();
           if (e.shiftKey) {
@@ -189,7 +203,7 @@ export function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('mouseup', onMouseUp);
     };
-  }, [activeType, editorActions, goBack, goForward, handleManualSave]);
+  }, [activeType, aiDrawerOpen, aiEnabled, editorActions, goBack, goForward, handleManualSave, setAiDrawerOpen]);
 
   const activeNav = navItems.find((n) => n.id === activeId);
 
@@ -300,6 +314,21 @@ export function App() {
                   <span className="toolbar-divider" aria-hidden="true" />
                 </>
               )}
+              {aiEnabled && (
+                <button
+                  type="button"
+                  className={`topbar-ai-btn ${aiDrawerOpen ? 'active' : ''}`}
+                  title={`AI 协作 (${formatShortcut('J')})`}
+                  aria-label="AI 协作"
+                  onClick={() => {
+                    const sel = window.getSelection()?.toString().trim() ?? '';
+                    setAiDrawerOpen(!aiDrawerOpen, sel || undefined);
+                  }}
+                >
+                  <Sparkles size={ICON_SIZE.sm} />
+                  <span>AI</span>
+                </button>
+              )}
               {activeType === 'page' && (
                 <button
                   type="button"
@@ -346,6 +375,7 @@ export function App() {
         </div>
       </main>
 
+      <AgentDrawer />
       <SearchModal />
       <SettingsModal />
       {toastMessage && <div className="toast-banner">{toastMessage}</div>}

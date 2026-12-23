@@ -439,3 +439,65 @@ pub struct ExternalChangePayload {
     pub affected_page_ids: Vec<String>,
     pub affected_db_ids: Vec<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentProviderInfo {
+    pub id: String,
+    pub name: String,
+    pub installed: bool,
+    pub binary_path: Option<String>,
+    pub supports_stream_json: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentRunRequest {
+    pub run_id: Option<String>,
+    pub provider: String,
+    pub custom_command: Option<String>,
+    pub prompt: String,
+    pub mode: String, // "edit" | "readonly"
+    pub page_id: Option<String>,
+    pub db_id: Option<String>,
+    pub page_title: Option<String>,
+    pub selected_text: Option<String>,
+    pub working_dir: Option<String>,
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentAffectedItem {
+    pub id: String,
+    pub title: String,
+    pub icon: String,
+    pub item_type: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentRunChanges {
+    pub tx_ids: Vec<String>,
+    pub op_count: usize,
+    pub affected_items: Vec<AgentAffectedItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentStreamEvent {
+    pub run_id: String,
+    pub kind: String, // "started" | "text" | "tool" | "stderr" | "finished"
+    pub text: Option<String>,
+    pub tool: Option<String>,
+    pub exit_code: Option<i32>,
+    pub cancelled: Option<bool>,
+    pub changes: Option<AgentRunChanges>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UndoAgentRunResult {
+    pub undone_tx_count: usize,
+    pub reverted_ops: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InsertDraftResult {
+    pub tx_id: String,
+    pub block_count: usize,
+}

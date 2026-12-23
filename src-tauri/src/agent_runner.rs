@@ -1,0 +1,1088 @@
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use anyhow::{anyhow, Result};
+use rusqlite::{params, Connection};
+use serde_json::Value;
+use tauri::{AppHandle, Emitter, Manager};
+use uuid::Uuid;
+
+use crate::db::{query_max_op_seq, AppState};
+use crate::markdown_io::parse_markdown_to_block_ops;
+use crate::models::{
+    AgentAffectedItem, AgentProviderInfo, AgentRunChanges, AgentRunRequest, AgentStreamEvent,
+    ExternalChangePayload, InsertDraftResult, UndoAgentRunResult,
+};
+use crate::mutation_engine::{apply_ops, undo_tx};
+
+struct RunningJob {
+    pid: u32,
+    cancelled: AtomicBool,
+}
+
+#[derive(Default)]
+pub struct AgentManager {
+    jobs: Mutex<HashMap<String, Arc<RunningJob>>>,
+}
+
+impl AgentManager {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn insert(&self, run_id: String, job: Arc<RunningJob>) {
+        if let Ok(mut map) = self.jobs.lock() {
+            map.insert(run_id, job);
+        }
+    }
+
+    fn remove(&self, run_id: &str) {
+        if let Ok(mut map) = self.jobs.lock() {
+            map.remove(run_id);
+        }
+    }
+
+    pub fn cancel(&self, run_id: &str) -> Result<bool> {
+        let job = {
+            let map = self.jobs.lock().map_err(|e| anyhow!(e.to_string()))?;
+            map.get(run_id).cloned()
+        };
+        let Some(job) = job else {
+            return Ok(false);
+        };
+        job.cancelled.store(true, Ordering::SeqCst);
+        kill_pid(job.pid);
+        Ok(true)
+    }
+}
+
+fn kill_pid(pid: u32) {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// 构造补齐后的跨平台 PATH：macOS GUI 进程默认不继承 Homebrew / ~/.local/bin，
+/// 同时把当前 kerno 可执行文件目录前置，确保被拉起的外部 AI 永远可以直接调用 `kerno` CLI。
+pub fn build_enriched_path() -> String {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    let mut push_dir = |p: PathBuf| {
+        if p.as_os_str().is_empty() {
+            return;
+        }
+        let key = p.to_string_lossy().to_string();
+        if seen.insert(key) {
+            dirs.push(p);
+        }
+    };
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            push_dir(parent.to_path_buf());
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            let h = PathBuf::from(home);
+            push_dir(h.join(".local").join("bin"));
+            push_dir(h.join(".cargo").join("bin"));
+            push_dir(h.join(".npm-global").join("bin"));
+            push_dir(h.join(".volta").join("bin"));
+            push_dir(h.join(".bun").join("bin"));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            push_dir(PathBuf::from("/opt/homebrew/bin"));
+            push_dir(PathBuf::from("/opt/homebrew/sbin"));
+        }
+        push_dir(PathBuf::from("/usr/local/bin"));
+        push_dir(PathBuf::from("/usr/bin"));
+        push_dir(PathBuf::from("/bin"));
+    }
+
+    #[cfg(windows)]
+    {
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            let base = PathBuf::from(local_app);
+            push_dir(base.join("Kerno").join("bin"));
+            push_dir(base.join("Kerno"));
+        }
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            push_dir(PathBuf::from(appdata).join("npm"));
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            let p = PathBuf::from(profile);
+            push_dir(p.join(".cargo").join("bin"));
+            push_dir(p.join(".local").join("bin"));
+        }
+    }
+
+    if let Some(existing) = std::env::var_os("PATH") {
+        for p in std::env::split_paths(&existing) {
+            push_dir(p);
+        }
+    }
+
+    std::env::join_paths(dirs)
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|_| std::env::var("PATH").unwrap_or_default())
+}
+
+fn find_binary_in_path(name: &str, enriched_path: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    let candidates = [
+        format!("{}.exe", name),
+        format!("{}.cmd", name),
+        format!("{}.bat", name),
+        name.to_string(),
+    ];
+    #[cfg(not(windows))]
+    let candidates = [name.to_string()];
+
+    for dir in std::env::split_paths(enriched_path) {
+        for cand in &candidates {
+            let full = dir.join(cand);
+            if full.is_file() {
+                return Some(full);
+            }
+        }
+    }
+    None
+}
+
+pub fn detect_agent_providers() -> Vec<AgentProviderInfo> {
+    let enriched = build_enriched_path();
+    let specs = [
+        ("claude", "Claude Code", "claude"),
+        ("codex", "Codex CLI", "codex"),
+        ("opencode", "OpenCode", "opencode"),
+        ("gemini", "Gemini CLI", "gemini"),
+    ];
+
+    let mut list: Vec<AgentProviderInfo> = specs
+        .iter()
+        .map(|(id, name, bin)| {
+            let found = find_binary_in_path(bin, &enriched);
+            AgentProviderInfo {
+                id: (*id).to_string(),
+                name: (*name).to_string(),
+                installed: found.is_some(),
+                binary_path: found.map(|p| p.to_string_lossy().to_string()),
+                supports_stream_json: true,
+            }
+        })
+        .collect();
+
+    list.push(AgentProviderInfo {
+        id: "custom".to_string(),
+        name: "自定义 CLI 命令".to_string(),
+        installed: true,
+        binary_path: None,
+        supports_stream_json: false,
+    });
+
+    list
+}
+
+fn resolve_kerno_cli_cmd() -> String {
+    if let Ok(exe) = std::env::current_exe() {
+        #[cfg(windows)]
+        {
+            let sibling = exe.with_file_name("kerno-cli.exe");
+            if sibling.exists() {
+                return sibling.to_string_lossy().to_string();
+            }
+        }
+        return exe.to_string_lossy().to_string();
+    }
+    "kerno".to_string()
+}
+
+pub fn build_prompt_envelope(req: &AgentRunRequest, kerno_bin: &str, data_dir: &Path) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    lines.push("你正在被 Kerno 本地知识库桌面端直接调度，请协作完成用户指令。".to_string());
+    lines.push(format!(
+        "- Kerno CLI 路径：`{}`（同时已加入 PATH，可直接运行 `kerno`；`KERNO_DATA_DIR={}` 已通过环境变量绑定）。",
+        kerno_bin,
+        data_dir.to_string_lossy()
+    ));
+
+    if let Some(ref pid) = req.page_id {
+        lines.push(format!(
+            "- 当前打开的页面 ID：`{}`{}",
+            pid,
+            req.page_title
+                .as_deref()
+                .map(|t| format!("（标题：{}）", t))
+                .unwrap_or_default()
+        ));
+    }
+    if let Some(ref did) = req.db_id {
+        lines.push(format!(
+            "- 当前打开的数据库 ID：`{}`{}",
+            did,
+            req.page_title
+                .as_deref()
+                .map(|t| format!("（名称：{}）", t))
+                .unwrap_or_default()
+        ));
+    }
+    if let Some(ref cwd) = req.working_dir {
+        if !cwd.trim().is_empty() {
+            lines.push(format!("- 已绑定本地工作目录：`{}`（你可以直接读取其中的源码与文档）。", cwd.trim()));
+        }
+    }
+    if let Some(ref sel) = req.selected_text {
+        let trimmed = sel.trim();
+        if !trimmed.is_empty() {
+            lines.push(format!("- 用户当前选中的文本片段：\n>>>\n{}\n<<<", trimmed));
+        }
+    }
+
+    if req.mode == "readonly" {
+        lines.push(
+            "- 当前为【只读建议模式】：严禁执行任何写入/修改/删除 Kerno 的命令，只允许使用 `kerno --read-only ...` 检索或阅读上下文。请直接输出可直接插入文档的清晰 Markdown 内容与建议。"
+                .to_string(),
+        );
+    } else {
+        lines.push(
+            "- 当前为【直接执行模式（可一键撤销）】：请直接通过 `kerno` CLI 完成修改（严禁直接用 sqlite3 写 workspace.db）。常用命令：`kerno page get <id>`、`kerno page append <id> --stdin`、`kerno page update <id> --stdin`、`kerno db schema/query/add/update`、`kerno search`。补充内容优先用 `page append`，明确要求重写整页时才用 `page update`。完成后用简洁中文总结改动内容。"
+                .to_string(),
+        );
+    }
+
+    lines.push(String::new());
+    lines.push("用户指令：".to_string());
+    lines.push(req.prompt.trim().to_string());
+    lines.join("\n")
+}
+
+#[derive(Debug, PartialEq)]
+pub enum ParsedLine {
+    Text(String),
+    Tool(String),
+    Ignore,
+}
+
+/// 统一解析各外部 AI CLI 的 JSONL 流或纯文本输出，提取增量回答文本与工具活动提示。
+pub fn parse_stream_line(provider: &str, line: &str) -> Vec<ParsedLine> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return vec![];
+    }
+
+    let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+        return vec![ParsedLine::Text(format!("{}\n", line))];
+    };
+
+    let mut out: Vec<ParsedLine> = Vec::new();
+    match provider {
+        "claude" => {
+            let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            if kind == "assistant" {
+                if let Some(blocks) = val
+                    .get("message")
+                    .and_then(|m| m.get("content"))
+                    .and_then(|c| c.as_array())
+                {
+                    for b in blocks {
+                        let btype = b.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                        if btype == "text" {
+                            if let Some(txt) = b.get("text").and_then(|v| v.as_str()) {
+                                if !txt.is_empty() {
+                                    out.push(ParsedLine::Text(txt.to_string()));
+                                }
+                            }
+                        } else if btype == "tool_use" {
+                            let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
+                            let detail = b
+                                .get("input")
+                                .and_then(|inp| {
+                                    inp.get("command")
+                                        .or_else(|| inp.get("file_path"))
+                                        .or_else(|| inp.get("pattern"))
+                                        .or_else(|| inp.get("path"))
+                                        .and_then(|v| v.as_str())
+                                })
+                                .map(|s| truncate_chars(s, 72))
+                                .unwrap_or_default();
+                            let summary = if detail.is_empty() {
+                                format!("调用工具 · {}", name)
+                            } else {
+                                format!("{} · {}", name, detail)
+                            };
+                            out.push(ParsedLine::Tool(summary));
+                        }
+                    }
+                }
+            } else if kind == "result" {
+                if val.get("is_error").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    if let Some(err) = val.get("result").and_then(|v| v.as_str()) {
+                        out.push(ParsedLine::Text(format!("\n[错误] {}\n", err)));
+                    }
+                }
+            }
+        }
+        "codex" => {
+            let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            if matches!(kind, "item.completed" | "item.started") {
+                if let Some(item) = val.get("item") {
+                    let itype = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                    if kind == "item.completed" && itype == "agent_message" {
+                        if let Some(txt) = item.get("text").and_then(|v| v.as_str()) {
+                            if !txt.is_empty() {
+                                out.push(ParsedLine::Text(format!("{}\n", txt)));
+                            }
+                        }
+                    } else if itype == "command_execution" && kind == "item.started" {
+                        if let Some(cmd) = item.get("command").and_then(|v| v.as_str()) {
+                            out.push(ParsedLine::Tool(format!(
+                                "Bash · {}",
+                                truncate_chars(cmd, 72)
+                            )));
+                        }
+                    }
+                }
+            } else if kind == "error" {
+                if let Some(msg) = val.get("message").and_then(|v| v.as_str()) {
+                    out.push(ParsedLine::Text(format!("\n[错误] {}\n", msg)));
+                }
+            }
+        }
+        "opencode" | "gemini" => {
+            let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            if let Some(txt) = val
+                .get("part")
+                .and_then(|p| p.get("text"))
+                .and_then(|v| v.as_str())
+                .or_else(|| val.get("delta").and_then(|v| v.as_str()))
+                .or_else(|| {
+                    if kind == "text" || kind == "message" || kind == "content" {
+                        val.get("text")
+                            .or_else(|| val.get("content"))
+                            .and_then(|v| v.as_str())
+                    } else {
+                        None
+                    }
+                })
+            {
+                if !txt.is_empty() {
+                    out.push(ParsedLine::Text(txt.to_string()));
+                }
+            } else if kind.contains("tool") {
+                let name = val
+                    .get("part")
+                    .and_then(|p| p.get("tool"))
+                    .or_else(|| val.get("tool"))
+                    .or_else(|| val.get("name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("tool");
+                out.push(ParsedLine::Tool(format!("调用工具 · {}", name)));
+            }
+        }
+        _ => {
+            out.push(ParsedLine::Text(format!("{}\n", line)));
+        }
+    }
+
+    if out.is_empty() {
+        out.push(ParsedLine::Ignore);
+    }
+    out
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let mut iter = s.chars();
+    let taken: String = iter.by_ref().take(max_chars).collect();
+    if iter.next().is_some() {
+        format!("{}…", taken)
+    } else {
+        taken
+    }
+}
+
+/// 扫描 `(before_seq, max_seq]` 区间内的 `op_log`，汇总本次外部 AI 执行产生的全部事务 ID 与受影响页面/数据库。
+pub fn collect_run_changes(conn: &Connection, before_seq: i64) -> Result<(i64, AgentRunChanges)> {
+    let after_seq = query_max_op_seq(conn)?;
+    if after_seq <= before_seq {
+        return Ok((
+            after_seq,
+            AgentRunChanges {
+                tx_ids: vec![],
+                op_count: 0,
+                affected_items: vec![],
+            },
+        ));
+    }
+
+    let mut tx_ids: Vec<String> = Vec::new();
+    let mut seen_tx: HashSet<String> = HashSet::new();
+    let mut op_count: usize = 0;
+    let mut container_ids: HashSet<String> = HashSet::new();
+
+    {
+        let mut stmt = conn.prepare(
+            "SELECT o.tx_id, o.entity_id, o.payload, b.page_id, b.type, b.parent_id, p.type
+             FROM op_log o
+             LEFT JOIN blocks b ON b.id = o.entity_id
+             LEFT JOIN blocks p ON p.id = b.parent_id
+             WHERE o.seq > ?1 AND o.seq <= ?2
+             ORDER BY o.seq ASC",
+        )?;
+        let rows = stmt.query_map(params![before_seq, after_seq], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
+            ))
+        })?;
+
+        for row in rows {
+            let (tx_id, entity_id, payload_str, b_page_id, b_type, b_parent_id, p_type) = row?;
+            op_count += 1;
+            if seen_tx.insert(tx_id.clone()) {
+                tx_ids.push(tx_id);
+            }
+            if let Some(pid) = b_page_id {
+                container_ids.insert(pid);
+            }
+            if b_type.as_deref() == Some("database") || b_type.as_deref() == Some("page") {
+                container_ids.insert(entity_id.clone());
+            }
+            if p_type.as_deref() == Some("database") {
+                if let Some(dbid) = b_parent_id {
+                    container_ids.insert(dbid);
+                }
+            }
+            if let Ok(val) = serde_json::from_str::<Value>(&payload_str) {
+                for key in ["page_id", "db_id"] {
+                    if let Some(id) = val.get(key).and_then(|v| v.as_str()) {
+                        container_ids.insert(id.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    let mut affected_items: Vec<AgentAffectedItem> = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, type, content, plain_text FROM blocks
+             WHERE id = ?1 AND type IN ('page', 'database')",
+        )?;
+        for cid in container_ids {
+            if let Ok((id, btype, content_str, plain_text)) = stmt.query_row(params![cid], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            }) {
+                let c: Value = serde_json::from_str(&content_str).unwrap_or(Value::Null);
+                let title = c
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&plain_text)
+                    .to_string();
+                let icon = c
+                    .get("icon")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(if btype == "database" {
+                        "icon:database"
+                    } else {
+                        "icon:file-text"
+                    })
+                    .to_string();
+                affected_items.push(AgentAffectedItem {
+                    id,
+                    title: if title.is_empty() {
+                        "无标题".to_string()
+                    } else {
+                        title
+                    },
+                    icon,
+                    item_type: btype,
+                });
+            }
+        }
+    }
+    affected_items.sort_by(|a, b| a.title.cmp(&b.title));
+
+    Ok((
+        after_seq,
+        AgentRunChanges {
+            tx_ids,
+            op_count,
+            affected_items,
+        },
+    ))
+}
+
+/// 按逆序原子撤销本次外部 AI 会话期间产生的全部事务 ID。
+pub fn undo_agent_run_txs(state: &AppState, tx_ids: &[String]) -> Result<UndoAgentRunResult> {
+    let mut conn = state
+        .write_conn
+        .lock()
+        .map_err(|e| anyhow!(e.to_string()))?;
+    let mut clk = state.clock.lock().map_err(|e| anyhow!(e.to_string()))?;
+
+    let mut undone_tx_count: usize = 0;
+    let mut reverted_ops: usize = 0;
+
+    for tx_id in tx_ids.iter().rev() {
+        let res = undo_tx(&mut conn, &mut clk, tx_id)?;
+        let count = res.affected_block_ids.len();
+        if count > 0 {
+            undone_tx_count += 1;
+            reverted_ops += count;
+        }
+    }
+    state.record_local_op_seq(&conn);
+    Ok(UndoAgentRunResult {
+        undone_tx_count,
+        reverted_ops,
+    })
+}
+
+/// 将只读建议模式下 AI 产出的 Markdown 草稿追加到目标页面末尾，并返回可撤销的 `tx_id`。
+pub fn append_markdown_draft(
+    state: &AppState,
+    page_id: &str,
+    markdown: &str,
+) -> Result<InsertDraftResult> {
+    let mut conn = state
+        .write_conn
+        .lock()
+        .map_err(|e| anyhow!(e.to_string()))?;
+    let mut clk = state.clock.lock().map_err(|e| anyhow!(e.to_string()))?;
+
+    let last_rank: Option<String> = conn
+        .query_row(
+            "SELECT rank FROM blocks
+             WHERE parent_id = ?1 AND deleted_at IS NULL
+             ORDER BY rank DESC LIMIT 1",
+            params![page_id],
+            |r| r.get(0),
+        )
+        .ok();
+
+    let ops = parse_markdown_to_block_ops(
+        &conn,
+        page_id,
+        page_id,
+        markdown,
+        last_rank.as_deref(),
+    )?;
+    if ops.is_empty() {
+        return Err(anyhow!("草稿内容为空，未生成可插入块"));
+    }
+    let block_count = ops.len();
+    let res = apply_ops(&mut conn, &mut clk, &ops, true)?;
+    state.record_local_op_seq(&conn);
+    Ok(InsertDraftResult {
+        tx_id: res.tx_id,
+        block_count,
+    })
+}
+
+fn build_provider_command(
+    req: &AgentRunRequest,
+    enriched_path: &str,
+) -> Result<(Command, String, bool)> {
+    let is_readonly = req.mode == "readonly";
+    match req.provider.as_str() {
+        "claude" => {
+            let bin = find_binary_in_path("claude", enriched_path)
+                .ok_or_else(|| anyhow!("未在本机 PATH 中找到 `claude` CLI，请确认已安装 Claude Code"))?;
+            let mut cmd = Command::new(&bin);
+            cmd.args(["-p", "--output-format", "stream-json", "--verbose"]);
+            if let Some(ref model) = req.model {
+                if !model.trim().is_empty() {
+                    cmd.args(["--model", model.trim()]);
+                }
+            }
+            if let Some(ref cwd) = req.working_dir {
+                if !cwd.trim().is_empty() {
+                    cmd.args(["--add-dir", cwd.trim()]);
+                }
+            }
+            if is_readonly {
+                cmd.args([
+                    "--allowedTools",
+                    "Bash(kerno --read-only *)",
+                    "Read",
+                    "Glob",
+                    "Grep",
+                ]);
+            } else {
+                cmd.args([
+                    "--permission-mode",
+                    "acceptEdits",
+                    "--allowedTools",
+                    "Bash(kerno *)",
+                    "Read",
+                    "Glob",
+                    "Grep",
+                ]);
+            }
+            let preview = format!("claude -p --output-format stream-json ({})", req.mode);
+            Ok((cmd, preview, true))
+        }
+        "codex" => {
+            let bin = find_binary_in_path("codex", enriched_path)
+                .ok_or_else(|| anyhow!("未在本机 PATH 中找到 `codex` CLI，请确认已安装 Codex CLI"))?;
+            let mut cmd = Command::new(&bin);
+            cmd.args(["exec", "--json", "--skip-git-repo-check"]);
+            if is_readonly {
+                cmd.args(["--sandbox", "read-only"]);
+            } else {
+                // 需要写入系统 Application Support / APPDATA 下的 Kerno workspace.db
+                cmd.args(["--sandbox", "danger-full-access"]);
+            }
+            if let Some(ref model) = req.model {
+                if !model.trim().is_empty() {
+                    cmd.args(["-m", model.trim()]);
+                }
+            }
+            if let Some(ref cwd) = req.working_dir {
+                if !cwd.trim().is_empty() {
+                    cmd.args(["-C", cwd.trim()]);
+                }
+            }
+            cmd.arg("-");
+            let preview = format!("codex exec --json ({})", req.mode);
+            Ok((cmd, preview, true))
+        }
+        "opencode" => {
+            let bin = find_binary_in_path("opencode", enriched_path)
+                .ok_or_else(|| anyhow!("未在本机 PATH 中找到 `opencode` CLI"))?;
+            let mut cmd = Command::new(&bin);
+            cmd.args(["run", "--format", "json"]);
+            if let Some(ref model) = req.model {
+                if !model.trim().is_empty() {
+                    cmd.args(["-m", model.trim()]);
+                }
+            }
+            if let Some(ref cwd) = req.working_dir {
+                if !cwd.trim().is_empty() {
+                    cmd.args(["--dir", cwd.trim()]);
+                }
+            }
+            let preview = "opencode run --format json".to_string();
+            Ok((cmd, preview, false))
+        }
+        "gemini" => {
+            let bin = find_binary_in_path("gemini", enriched_path)
+                .ok_or_else(|| anyhow!("未在本机 PATH 中找到 `gemini` CLI"))?;
+            let mut cmd = Command::new(&bin);
+            cmd.args([
+                "-p",
+                "",
+                "--output-format",
+                "stream-json",
+                "--skip-trust",
+                "--approval-mode",
+                if is_readonly { "plan" } else { "yolo" },
+            ]);
+            if let Some(ref model) = req.model {
+                if !model.trim().is_empty() {
+                    cmd.args(["-m", model.trim()]);
+                }
+            }
+            if let Some(ref cwd) = req.working_dir {
+                if !cwd.trim().is_empty() {
+                    cmd.args(["--include-directories", cwd.trim()]);
+                }
+            }
+            let preview = format!("gemini -p --output-format stream-json ({})", req.mode);
+            Ok((cmd, preview, true))
+        }
+        "custom" => {
+            let raw = req
+                .custom_command
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow!("请先在设置中填写自定义外部 AI CLI 命令"))?;
+            #[cfg(windows)]
+            let cmd = {
+                let mut c = Command::new("cmd");
+                c.args(["/C", raw]);
+                c
+            };
+            #[cfg(not(windows))]
+            let cmd = {
+                let mut c = Command::new("/bin/sh");
+                c.args(["-c", raw]);
+                c
+            };
+            Ok((cmd, raw.to_string(), true))
+        }
+        other => Err(anyhow!("未知的外部 AI 引擎: {}", other)),
+    }
+}
+
+pub fn spawn_agent_run(
+    app: AppHandle,
+    req: AgentRunRequest,
+) -> Result<String> {
+    if req.prompt.trim().is_empty() {
+        return Err(anyhow!("请输入指令内容"));
+    }
+
+    let run_id = req
+        .run_id
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| Uuid::now_v7().to_string());
+
+    let state = app.state::<AppState>();
+    let before_seq = {
+        let conn = state
+            .read_conn
+            .lock()
+            .map_err(|e| anyhow!(e.to_string()))?;
+        query_max_op_seq(&conn)?
+    };
+    let data_dir = state.data_dir.clone();
+    let kerno_bin = resolve_kerno_cli_cmd();
+    let enriched_path = build_enriched_path();
+    let full_prompt = build_prompt_envelope(&req, &kerno_bin, &data_dir);
+
+    let (mut cmd, command_preview, use_stdin) = build_provider_command(&req, &enriched_path)?;
+    if !use_stdin {
+        cmd.arg(&full_prompt);
+    }
+
+    if let Some(ref cwd) = req.working_dir {
+        let trimmed = cwd.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.is_dir() {
+                cmd.current_dir(p);
+            }
+        }
+    }
+
+    cmd.env("PATH", &enriched_path)
+        .env("KERNO_DATA_DIR", &data_dir)
+        .env("KERNO_MODE", &req.mode)
+        .stdin(if use_stdin { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    if let Some(ref pid) = req.page_id {
+        cmd.env("KERNO_PAGE_ID", pid);
+    }
+    if let Some(ref did) = req.db_id {
+        cmd.env("KERNO_DB_ID", did);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| anyhow!("启动外部 AI 进程失败 ({}): {}", command_preview, e))?;
+
+    let job = Arc::new(RunningJob {
+        pid: child.id(),
+        cancelled: AtomicBool::new(false),
+    });
+    app.state::<AgentManager>()
+        .insert(run_id.clone(), job.clone());
+
+    if use_stdin {
+        if let Some(mut stdin) = child.stdin.take() {
+            let prompt_bytes = full_prompt.into_bytes();
+            std::thread::spawn(move || {
+                let _ = stdin.write_all(&prompt_bytes);
+                let _ = stdin.flush();
+            });
+        }
+    }
+
+    let _ = app.emit(
+        "kerno://agent-event",
+        AgentStreamEvent {
+            run_id: run_id.clone(),
+            kind: "started".to_string(),
+            text: Some(command_preview),
+            tool: None,
+            exit_code: None,
+            cancelled: None,
+            changes: None,
+        },
+    );
+
+    let provider = req.provider.clone();
+    let run_id_bg = run_id.clone();
+    let app_bg = app.clone();
+
+    std::thread::spawn(move || {
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+
+        let err_handle = stderr.map(|se| {
+            let app_err = app_bg.clone();
+            let rid = run_id_bg.clone();
+            std::thread::spawn(move || {
+                let reader = BufReader::new(se);
+                for line in reader.lines().map_while(Result::ok) {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let _ = app_err.emit(
+                        "kerno://agent-event",
+                        AgentStreamEvent {
+                            run_id: rid.clone(),
+                            kind: "stderr".to_string(),
+                            text: Some(trimmed.to_string()),
+                            tool: None,
+                            exit_code: None,
+                            cancelled: None,
+                            changes: None,
+                        },
+                    );
+                }
+            })
+        });
+
+        if let Some(so) = stdout {
+            let reader = BufReader::new(so);
+            for line in reader.lines().map_while(Result::ok) {
+                for parsed in parse_stream_line(&provider, &line) {
+                    match parsed {
+                        ParsedLine::Text(delta) => {
+                            let _ = app_bg.emit(
+                                "kerno://agent-event",
+                                AgentStreamEvent {
+                                    run_id: run_id_bg.clone(),
+                                    kind: "text".to_string(),
+                                    text: Some(delta),
+                                    tool: None,
+                                    exit_code: None,
+                                    cancelled: None,
+                                    changes: None,
+                                },
+                            );
+                        }
+                        ParsedLine::Tool(summary) => {
+                            let _ = app_bg.emit(
+                                "kerno://agent-event",
+                                AgentStreamEvent {
+                                    run_id: run_id_bg.clone(),
+                                    kind: "tool".to_string(),
+                                    text: None,
+                                    tool: Some(summary),
+                                    exit_code: None,
+                                    cancelled: None,
+                                    changes: None,
+                                },
+                            );
+                        }
+                        ParsedLine::Ignore => {}
+                    }
+                }
+            }
+        }
+
+        if let Some(h) = err_handle {
+            let _ = h.join();
+        }
+
+        let status = child.wait().ok();
+        let exit_code = status.and_then(|s| s.code()).unwrap_or(-1);
+        let cancelled = job.cancelled.load(Ordering::SeqCst);
+
+        app_bg.state::<AgentManager>().remove(&run_id_bg);
+
+        let state = app_bg.state::<AppState>();
+        let (after_seq, changes) = match state.read_conn.lock() {
+            Ok(conn) => collect_run_changes(&conn, before_seq).unwrap_or((
+                before_seq,
+                AgentRunChanges {
+                    tx_ids: vec![],
+                    op_count: 0,
+                    affected_items: vec![],
+                },
+            )),
+            Err(_) => (
+                before_seq,
+                AgentRunChanges {
+                    tx_ids: vec![],
+                    op_count: 0,
+                    affected_items: vec![],
+                },
+            ),
+        };
+
+        if after_seq > before_seq {
+            let affected_page_ids: Vec<String> = changes
+                .affected_items
+                .iter()
+                .filter(|i| i.item_type == "page")
+                .map(|i| i.id.clone())
+                .collect();
+            let affected_db_ids: Vec<String> = changes
+                .affected_items
+                .iter()
+                .filter(|i| i.item_type == "database")
+                .map(|i| i.id.clone())
+                .collect();
+            let _ = app_bg.emit(
+                "kerno://external-change",
+                ExternalChangePayload {
+                    max_seq: after_seq,
+                    full_reload: false,
+                    affected_page_ids,
+                    affected_db_ids,
+                },
+            );
+        }
+
+        let _ = app_bg.emit(
+            "kerno://agent-event",
+            AgentStreamEvent {
+                run_id: run_id_bg,
+                kind: "finished".to_string(),
+                text: None,
+                tool: None,
+                exit_code: Some(exit_code),
+                cancelled: Some(cancelled),
+                changes: Some(changes),
+            },
+        );
+    });
+
+    Ok(run_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::open_app_state;
+    use crate::models::MutationOp;
+    use serde_json::json;
+
+    #[test]
+    fn parses_claude_and_codex_stream_json() {
+        let claude_line = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"kerno page get 123"}},{"type":"text","text":"已完成更新"}]}}"#;
+        let parsed = parse_stream_line("claude", claude_line);
+        assert_eq!(
+            parsed,
+            vec![
+                ParsedLine::Tool("Bash · kerno page get 123".to_string()),
+                ParsedLine::Text("已完成更新".to_string()),
+            ]
+        );
+
+        let codex_line =
+            r#"{"type":"item.completed","item":{"type":"agent_message","text":"已补齐架构图"}}"#;
+        assert_eq!(
+            parse_stream_line("codex", codex_line),
+            vec![ParsedLine::Text("已补齐架构图\n".to_string())]
+        );
+    }
+
+    #[test]
+    fn collects_run_changes_and_undoes_entire_ai_session() {
+        let tmp = std::env::temp_dir().join(format!("kerno-agent-test-{}", Uuid::now_v7()));
+        let state = open_app_state(&tmp, true).expect("open state");
+
+        let before_seq = {
+            let conn = state.read_conn.lock().unwrap();
+            query_max_op_seq(&conn).unwrap()
+        };
+
+        let new_page_id = Uuid::now_v7().to_string();
+        let para_id = Uuid::now_v7().to_string();
+        {
+            let mut conn = state.write_conn.lock().unwrap();
+            let mut clk = state.clock.lock().unwrap();
+            apply_ops(
+                &mut conn,
+                &mut clk,
+                &[
+                    MutationOp::UpsertBlock {
+                        id: new_page_id.clone(),
+                        parent_id: None,
+                        page_id: new_page_id.clone(),
+                        block_type: "page".to_string(),
+                        rank: "z0".to_string(),
+                        content: json!({ "title": "AI 生成架构页", "icon": "icon:sparkles" }),
+                        plain_text: "AI 生成架构页".to_string(),
+                        mentions: vec![],
+                    },
+                    MutationOp::UpsertBlock {
+                        id: para_id.clone(),
+                        parent_id: Some(new_page_id.clone()),
+                        page_id: new_page_id.clone(),
+                        block_type: "paragraph".to_string(),
+                        rank: "a0".to_string(),
+                        content: json!({ "inlineContent": [{ "type": "text", "text": "测试正文" }] }),
+                        plain_text: "测试正文".to_string(),
+                        mentions: vec![],
+                    },
+                ],
+                true,
+            )
+            .unwrap();
+        }
+
+        let (after_seq, changes) = {
+            let conn = state.read_conn.lock().unwrap();
+            collect_run_changes(&conn, before_seq).unwrap()
+        };
+        assert!(after_seq > before_seq);
+        assert_eq!(changes.tx_ids.len(), 1);
+        assert_eq!(changes.op_count, 2);
+        assert!(changes
+            .affected_items
+            .iter()
+            .any(|i| i.id == new_page_id && i.title == "AI 生成架构页"));
+
+        let undone = undo_agent_run_txs(&state, &changes.tx_ids).unwrap();
+        assert_eq!(undone.undone_tx_count, 1);
+        assert!(undone.reverted_ops >= 2);
+
+        let deleted_at: Option<i64> = state
+            .read_conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT deleted_at FROM blocks WHERE id = ?1",
+                params![new_page_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(deleted_at.is_some());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

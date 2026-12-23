@@ -1,11 +1,14 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
+  AgentProviderInfo,
+  AgentRunRequest,
   ApplyOpsResult,
   BoardQueryResult,
   BoardQuerySpec,
   CliInfo,
   DatabaseRowOption,
   GcAssetsResult,
+  InsertDraftResult,
   MarkdownExportResult,
   MarkdownImportAsset,
   MarkdownImportFile,
@@ -15,6 +18,7 @@ import type {
   PageBundle,
   SearchHit,
   TrashItem,
+  UndoAgentRunResult,
   ViewQueryResult,
   ViewQuerySpec,
   WorkspaceInfo,
@@ -184,5 +188,32 @@ export const apiClient = {
     });
     if (!res.ok) throw new Error(`Upload failed: ${res.status}`);
     return res.json();
+  },
+
+  detectAgentProviders(): Promise<AgentProviderInfo[]> {
+    if (isTauriRuntime()) return invoke<AgentProviderInfo[]>('detect_agent_providers');
+    return Promise.resolve([]);
+  },
+
+  startAgentRun(req: AgentRunRequest): Promise<string> {
+    if (isTauriRuntime()) return invoke<string>('start_agent_run', { req });
+    return Promise.reject(new Error('外部 AI 调度仅在桌面原生版（Kerno.app）中可用'));
+  },
+
+  cancelAgentRun(runId: string): Promise<boolean> {
+    if (isTauriRuntime()) return invoke<boolean>('cancel_agent_run', { runId });
+    return Promise.resolve(false);
+  },
+
+  undoAgentRun(txIds: string[]): Promise<UndoAgentRunResult> {
+    if (isTauriRuntime()) return invoke<UndoAgentRunResult>('undo_agent_run', { txIds });
+    return Promise.reject(new Error('仅在桌面原生版可用'));
+  },
+
+  insertAgentDraft(pageId: string, markdown: string): Promise<InsertDraftResult> {
+    if (isTauriRuntime()) {
+      return invoke<InsertDraftResult>('insert_agent_draft', { pageId, markdown });
+    }
+    return Promise.reject(new Error('仅在桌面原生版可用'));
   },
 };
