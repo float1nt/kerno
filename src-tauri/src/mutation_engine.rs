@@ -17,10 +17,46 @@ pub fn apply_ops(
     ops: &[MutationOp],
     record_undo: bool,
 ) -> Result<ApplyOpsResult> {
+    apply_ops_with_device(conn, clock, ops, record_undo, None)
+}
+
+/// 支持覆盖单次事务的 `op_log.device_id`（例如桌面端插入 AI 草稿时标记 `<host>.agent_<run_id>`），
+/// 同时继续使用同一单调 `HlcClock`。
+pub fn apply_ops_with_device(
+    conn: &mut Connection,
+    clock: &mut HlcClock,
+    ops: &[MutationOp],
+    record_undo: bool,
+    device_id_override: Option<&str>,
+) -> Result<ApplyOpsResult> {
+    if ops.is_empty() {
+        let dev = device_id_override.unwrap_or(&clock.device_id).to_string();
+        return Ok(ApplyOpsResult {
+            tx_id: Uuid::now_v7().to_string(),
+            hlc: clock.next_with_device(None, &dev),
+            affected_block_ids: vec![],
+        });
+    }
+
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let res = apply_ops_in_tx(&tx, clock, ops, record_undo, device_id_override)?;
+    tx.commit()?;
+    Ok(res)
+}
+
+/// 在调用方已开启的 SQLite 写事务内原子执行一组操作（用于多事务批量校验与撤销的单一事务闭环）。
+pub fn apply_ops_in_tx(
+    tx: &Transaction,
+    clock: &mut HlcClock,
+    ops: &[MutationOp],
+    record_undo: bool,
+    device_id_override: Option<&str>,
+) -> Result<ApplyOpsResult> {
+    let effective_device_id = device_id_override.unwrap_or(&clock.device_id).to_string();
     if ops.is_empty() {
         return Ok(ApplyOpsResult {
             tx_id: Uuid::now_v7().to_string(),
-            hlc: clock.next(None),
+            hlc: clock.next_with_device(None, &effective_device_id),
             affected_block_ids: vec![],
         });
     }
@@ -30,7 +66,6 @@ pub fn apply_ops(
     let mut affected = HashSet::new();
     let mut last_hlc = String::new();
 
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     // 跨进程 HLC 单调性保证：在 BEGIN IMMEDIATE 写锁内同步最新落盘的 last_hlc
     if let Some(db_last_hlc) = tx
         .query_row("SELECT value FROM local_meta WHERE key = 'last_hlc'", [], |r| {
@@ -48,11 +83,11 @@ pub fn apply_ops(
         )?;
 
         for op in ops {
-            let hlc = clock.next(Some(now_ms));
+            let hlc = clock.next_with_device(Some(now_ms), &effective_device_id);
             last_hlc = hlc.clone();
 
             let (entity_type, entity_id, op_type, inverse) =
-                exec_single_op(&tx, op, now_ms, &hlc, record_undo)?;
+                exec_single_op(tx, op, now_ms, &hlc, record_undo)?;
 
             if entity_type == "block" {
                 affected.insert(entity_id.clone());
@@ -65,7 +100,7 @@ pub fn apply_ops(
                 Uuid::now_v7().to_string(),
                 tx_id,
                 hlc,
-                clock.device_id,
+                effective_device_id,
                 entity_type,
                 entity_id,
                 op_type,
@@ -80,8 +115,6 @@ pub fn apply_ops(
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         params![last_hlc],
     )?;
-
-    tx.commit()?;
 
     Ok(ApplyOpsResult {
         tx_id,

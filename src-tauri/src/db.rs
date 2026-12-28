@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Mutex;
 use uuid::Uuid;
 
-use crate::hlc::HlcClock;
+use crate::hlc::{format_agent_device_id, HlcClock};
 use crate::models::{DateInput, MutationOp, PropertyValueInput};
 use crate::mutation_engine::apply_ops;
 use crate::rank::generate_n_keys_after;
@@ -114,7 +114,9 @@ pub fn open_cli_state(data_dir: &Path, read_only: bool, allow_init: bool) -> Res
     let existing_dev: Option<String> = conn
         .query_row("SELECT value FROM local_meta WHERE key = 'device_id'", [], |r| r.get(0))
         .optional()?;
-    if existing_dev.is_none() {
+    let host_device_id = if let Some(dev) = existing_dev {
+        dev
+    } else {
         let full = Uuid::now_v7().to_string();
         let id = full[full.len().saturating_sub(12)..].to_string();
         conn.execute(
@@ -127,11 +129,18 @@ pub fn open_cli_state(data_dir: &Path, read_only: bool, allow_init: bool) -> Res
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             [],
         )?;
-    }
+        id
+    };
 
-    // CLI 进程始终使用独立临时 cli_<8hex> device_id，避免与运行中的 Kerno.app 在同毫秒发生 HLC 碰撞
-    let full = Uuid::now_v7().to_string();
-    let cli_device_id = format!("cli_{}", &full[full.len().saturating_sub(8)..]);
+    // 若由桌面端 AI 调度拉起且携带合法 KERNO_AGENT_RUN_ID，则使用 `<host>.agent_<run_id>` 标识来源（兼容 beta 宿主机切分）
+    // 普通 CLI 沿用临时 cli_<8hex> 标识，不改 local_meta.device_id
+    let cli_device_id = std::env::var("KERNO_AGENT_RUN_ID")
+        .ok()
+        .and_then(|raw| format_agent_device_id(&host_device_id, &raw))
+        .unwrap_or_else(|| {
+            let full = Uuid::now_v7().to_string();
+            format!("cli_{}", &full[full.len().saturating_sub(8)..])
+        });
     let last_hlc: Option<String> = conn
         .query_row("SELECT value FROM local_meta WHERE key = 'last_hlc'", [], |r| r.get(0))
         .optional()?;

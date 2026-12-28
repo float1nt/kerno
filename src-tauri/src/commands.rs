@@ -308,9 +308,10 @@ pub fn cancel_agent_run(
 #[tauri::command]
 pub fn undo_agent_run(
     state: State<'_, AppState>,
+    run_id: String,
     tx_ids: Vec<String>,
 ) -> Result<UndoAgentRunResult, String> {
-    undo_agent_run_txs(&state, &tx_ids).map_err(|e| e.to_string())
+    undo_agent_run_txs(&state, &run_id, &tx_ids).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -318,8 +319,9 @@ pub fn insert_agent_draft(
     state: State<'_, AppState>,
     page_id: String,
     markdown: String,
+    run_id: String,
 ) -> Result<InsertDraftResult, String> {
-    append_markdown_draft(&state, &page_id, &markdown).map_err(|e| e.to_string())
+    append_markdown_draft(&state, &page_id, &markdown, &run_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

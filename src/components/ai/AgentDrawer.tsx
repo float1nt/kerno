@@ -764,7 +764,9 @@ export function AgentDrawer() {
     if (!run.changes || run.changes.tx_ids.length === 0 || run.undone) return;
     setUndoingRunId(run.id);
     try {
-      const res = await apiClient.undoAgentRun(run.changes.tx_ids);
+      // 撤销前先落盘当前编辑器草稿，避免未保存编辑被漏检或冲突覆盖
+      await flushActiveEditor();
+      const res = await apiClient.undoAgentRun(run.id, run.changes.tx_ids);
       setRuns((prev) => {
         const updated = prev.map((r) =>
           r.id === run.id ? { ...r, undone: true, updatedAt: Date.now() } : r,
@@ -799,7 +801,7 @@ export function AgentDrawer() {
     setInsertingRunId(run.id);
     try {
       await flushActiveEditor();
-      const res = await apiClient.insertAgentDraft(activeId, run.text.trim());
+      const res = await apiClient.insertAgentDraft(activeId, run.text.trim(), run.id);
       setRuns((prev) => {
         const updated = prev.map((r) =>
           r.id === run.id

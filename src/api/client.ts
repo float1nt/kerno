@@ -240,14 +240,14 @@ export const apiClient = {
     return Promise.resolve(false);
   },
 
-  undoAgentRun(txIds: string[]): Promise<UndoAgentRunResult> {
-    if (isTauriRuntime()) return invoke<UndoAgentRunResult>('undo_agent_run', { txIds });
+  undoAgentRun(runId: string, txIds: string[]): Promise<UndoAgentRunResult> {
+    if (isTauriRuntime()) return invoke<UndoAgentRunResult>('undo_agent_run', { runId, txIds });
     return Promise.reject(new Error('仅在桌面原生版可用'));
   },
 
-  insertAgentDraft(pageId: string, markdown: string): Promise<InsertDraftResult> {
+  insertAgentDraft(pageId: string, markdown: string, runId: string): Promise<InsertDraftResult> {
     if (isTauriRuntime()) {
-      return invoke<InsertDraftResult>('insert_agent_draft', { pageId, markdown });
+      return invoke<InsertDraftResult>('insert_agent_draft', { pageId, markdown, runId });
     }
     return Promise.reject(new Error('仅在桌面原生版可用'));
   },

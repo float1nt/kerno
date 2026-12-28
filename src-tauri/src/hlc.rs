@@ -1,5 +1,39 @@
 use chrono::Utc;
 
+/// 从 device_id 解析归属宿主机 ID（与 beta 分支同步语义严格对齐）：
+/// - 桌面端：`a3e0df1f8989` -> `a3e0df1f8989`
+/// - CLI 进程：`a3e0df1f8989.cli_9f2a` -> `a3e0df1f8989`
+/// - AI 运行：`a3e0df1f8989.agent_<run_id>` -> `a3e0df1f8989`
+pub fn host_of_device_id(device_id: &str) -> &str {
+    device_id.split('.').next().unwrap_or(device_id)
+}
+
+/// 严格校验 `KERNO_AGENT_RUN_ID`：仅允许 1..=64 位 ASCII `[A-Za-z0-9_-]`，禁止包含 `.` 以免破坏宿主机切分。
+pub fn validate_agent_run_id(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return None;
+    }
+    if trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        Some(trimmed)
+    } else {
+        None
+    }
+}
+
+/// 构造兼容 beta 同步协议的 AI 运行设备标识：`<host_device_id>.agent_<run_id>`
+pub fn format_agent_device_id(host_device_id: &str, run_id: &str) -> Option<String> {
+    let valid_run = validate_agent_run_id(run_id)?;
+    let host = host_of_device_id(host_device_id).trim();
+    if host.is_empty() {
+        return None;
+    }
+    Some(format!("{}.agent_{}", host, valid_run))
+}
+
 /// 混合逻辑时钟（HLC），格式："{unix_ms:013}-{counter:04}-{device_id}"
 /// 与 TypeScript 端完全一致，字典序严格等价于全序。
 pub struct HlcClock {
@@ -49,6 +83,12 @@ impl HlcClock {
     }
 
     pub fn next(&mut self, now_ms: Option<i64>) -> String {
+        let dev = self.device_id.clone();
+        self.next_with_device(now_ms, &dev)
+    }
+
+    /// 推进同一单调时钟但为本次事件写入指定 device_id（用于桌面代写 AI 草稿时不破坏主时钟单调性）
+    pub fn next_with_device(&mut self, now_ms: Option<i64>, device_id: &str) -> String {
         let ms = now_ms.unwrap_or_else(|| Utc::now().timestamp_millis());
         if ms > self.last_ms {
             self.last_ms = ms;
@@ -56,6 +96,6 @@ impl HlcClock {
         } else {
             self.counter = self.counter.saturating_add(1).min(9999);
         }
-        format!("{:013}-{:04}-{}", self.last_ms, self.counter, self.device_id)
+        format!("{:013}-{:04}-{}", self.last_ms, self.counter, device_id)
     }
 }
