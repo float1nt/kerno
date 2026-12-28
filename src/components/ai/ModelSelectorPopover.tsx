@@ -126,6 +126,8 @@ export function shortProviderName(id: string, fallback: string): string {
       return 'Antigravity';
     case 'codex':
       return 'Codex';
+    case 'dsh':
+      return 'DeepSeek';
     case 'claude':
       return 'Claude';
     case 'gemini':

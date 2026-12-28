@@ -575,6 +575,41 @@ fn discover_gemini_models(bin: Option<&Path>, enriched_path: &str) -> (Option<St
     (discovered.first().map(|m| m.id.clone()), discovered)
 }
 
+fn discover_dsh_models() -> (Option<String>, Vec<AgentModelOption>) {
+    let reason_efforts = vec!["low".to_string(), "medium".to_string(), "high".to_string()];
+    let models = vec![
+        AgentModelOption {
+            id: "".to_string(),
+            label: "默认模型 (dsh 配置)".to_string(),
+            is_default: true,
+            efforts: reason_efforts.clone(),
+            default_effort: Some("medium".to_string()),
+        },
+        AgentModelOption {
+            id: "deepseek-flash".to_string(),
+            label: "DeepSeek Flash".to_string(),
+            is_default: false,
+            efforts: vec![],
+            default_effort: None,
+        },
+        AgentModelOption {
+            id: "deepseek-chat".to_string(),
+            label: "DeepSeek Chat".to_string(),
+            is_default: false,
+            efforts: vec![],
+            default_effort: None,
+        },
+        AgentModelOption {
+            id: "deepseek-reasoner".to_string(),
+            label: "DeepSeek Reasoner".to_string(),
+            is_default: false,
+            efforts: reason_efforts,
+            default_effort: Some("medium".to_string()),
+        },
+    ];
+    (Some("".to_string()), models)
+}
+
 fn discover_opencode_models(bin: Option<&Path>, enriched_path: &str) -> (Option<String>, Vec<AgentModelOption>) {
     if let Ok(guard) = model_cache().lock() {
         if let Some(cached) = guard.get("opencode") {
@@ -697,6 +732,38 @@ fn check_local_auth(provider: &str, installed: bool) -> (String, Option<String>)
                 )
             }
         }
+        "dsh" => {
+            let has_env = std::env::var("DEEPSEEK_API_KEY")
+                .map(|v| !v.trim().is_empty())
+                .unwrap_or(false);
+            let dsh_home = std::env::var_os("DSH_HOME")
+                .map(PathBuf::from)
+                .or_else(|| home.as_ref().map(|h| h.join(".dsh")));
+            let has_dotenv = dsh_home
+                .as_ref()
+                .and_then(|d| std::fs::read_to_string(d.join(".env")).ok())
+                .map(|s| {
+                    s.lines().any(|l| {
+                        let t = l.trim();
+                        !t.starts_with('#')
+                            && t.contains("_API_KEY=")
+                            && t.split_once('=').map(|(_, v)| !v.trim().is_empty()).unwrap_or(false)
+                    })
+                })
+                .unwrap_or(false);
+            let has_patch = dsh_home
+                .as_ref()
+                .map(|d| d.join("cordis.patch.yml").is_file())
+                .unwrap_or(false);
+            if has_env || has_dotenv || has_patch {
+                ("ready".to_string(), None)
+            } else {
+                (
+                    "needs_auth".to_string(),
+                    Some("请配置 DEEPSEEK_API_KEY（写入 ~/.dsh/.env）或运行 `dsh web` 完成配置".to_string()),
+                )
+            }
+        }
         "opencode" => {
             let has_auth = home
                 .as_ref()
@@ -724,6 +791,7 @@ pub fn detect_agent_providers() -> Vec<AgentProviderInfo> {
     let agy_bin = find_binary_in_path("agy", &enriched);
     let codex_bin = find_binary_in_path("codex", &enriched);
     let claude_bin = find_binary_in_path("claude", &enriched);
+    let dsh_bin = find_binary_in_path("dsh", &enriched);
     let gemini_bin = find_binary_in_path("gemini", &enriched);
     let opencode_bin = find_binary_in_path("opencode", &enriched);
 
@@ -735,6 +803,9 @@ pub fn detect_agent_providers() -> Vec<AgentProviderInfo> {
 
     let (claude_auth, claude_hint) = check_local_auth("claude", claude_bin.is_some());
     let (claude_def, claude_models) = discover_claude_models();
+
+    let (dsh_auth, dsh_hint) = check_local_auth("dsh", dsh_bin.is_some());
+    let (dsh_def, dsh_models) = discover_dsh_models();
 
     let (gemini_auth, gemini_hint) = check_local_auth("gemini", gemini_bin.is_some());
     let (gemini_def, gemini_models) = discover_gemini_models(gemini_bin.as_deref(), &enriched);
@@ -765,6 +836,18 @@ pub fn detect_agent_providers() -> Vec<AgentProviderInfo> {
             auth_hint: codex_hint,
             default_model: codex_def,
             models: codex_models,
+            supports_resume: true,
+        },
+        AgentProviderInfo {
+            id: "dsh".into(),
+            name: "DeepSeek Harness".into(),
+            protocol: "acp".into(),
+            installed: dsh_bin.is_some(),
+            binary_path: dsh_bin.map(|p| p.to_string_lossy().to_string()),
+            auth_state: dsh_auth,
+            auth_hint: dsh_hint,
+            default_model: dsh_def,
+            models: dsh_models,
             supports_resume: true,
         },
         AgentProviderInfo {
@@ -1386,6 +1469,155 @@ pub fn probe_agent_provider(provider: &str, model: Option<&str>) -> AgentProbeRe
                 }
             }
         }
+        "dsh" => {
+            let Some(bin) = find_binary_in_path("dsh", &enriched) else {
+                return AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: false,
+                    protocol: "acp".into(),
+                    latency_ms: 0,
+                    detail: "未安装 dsh CLI（可执行 npm i -g @deepseek-ai/dsh@latest）".into(),
+                };
+            };
+            let handshake = probe_acp_handshake(&bin, &["--profile", "acp"], &enriched);
+            let acp_info = match handshake {
+                Ok((_, info)) => info,
+                Err(e) => {
+                    return AgentProbeResult {
+                        provider: provider.into(),
+                        ok: false,
+                        auth_required: false,
+                        protocol: "acp".into(),
+                        latency_ms: start.elapsed().as_millis() as u64,
+                        detail: e.to_string(),
+                    };
+                }
+            };
+            let (auth_state, auth_hint) = check_local_auth("dsh", true);
+            if auth_state == "needs_auth" {
+                return AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: true,
+                    protocol: "acp".into(),
+                    latency_ms: start.elapsed().as_millis() as u64,
+                    detail: format!(
+                        "{}，但尚未配置凭据（{}）",
+                        acp_info,
+                        auth_hint.unwrap_or_else(|| "请配置 DEEPSEEK_API_KEY".into())
+                    ),
+                };
+            }
+            let mut cmd = Command::new(&bin);
+            cmd.args([
+                "--profile",
+                "headless",
+                "--json",
+                "--permission-mode",
+                "workspace-write",
+                "--approval-policy",
+                "never",
+                "-",
+            ])
+            .env("PATH", &enriched)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+            let Ok(mut child) = cmd.spawn() else {
+                return AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: false,
+                    protocol: "acp".into(),
+                    latency_ms: start.elapsed().as_millis() as u64,
+                    detail: "启动 dsh headless 进程失败".into(),
+                };
+            };
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(b"Reply with only OK");
+            }
+            let stdout = child.stdout.take();
+            let stderr = child.stderr.take();
+            let out_handle = std::thread::spawn(move || {
+                stdout
+                    .map(|s| {
+                        BufReader::new(s)
+                            .lines()
+                            .map_while(Result::ok)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            });
+            let err_handle = std::thread::spawn(move || {
+                stderr
+                    .map(|s| {
+                        BufReader::new(s)
+                            .lines()
+                            .map_while(Result::ok)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            });
+
+            let status = wait_with_timeout(&mut child, Duration::from_secs(20));
+            let out_lines = out_handle.join().unwrap_or_default();
+            let err_lines = err_handle.join().unwrap_or_default();
+            let latency_ms = start.elapsed().as_millis() as u64;
+
+            let Some(st) = status else {
+                return AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: false,
+                    protocol: "acp".into(),
+                    latency_ms,
+                    detail: "20s 响应超时".into(),
+                };
+            };
+            let mut got_text = String::new();
+            let mut got_err = None;
+            for l in &out_lines {
+                for p in parse_stream_line("dsh", l) {
+                    match p {
+                        ParsedLine::Text(t) => got_text.push_str(&t),
+                        ParsedLine::Error(e) => got_err = Some(e),
+                        _ => {}
+                    }
+                }
+            }
+            if st.success() && got_err.is_none() && !got_text.trim().is_empty() {
+                AgentProbeResult {
+                    provider: provider.into(),
+                    ok: true,
+                    auth_required: false,
+                    protocol: "acp".into(),
+                    latency_ms,
+                    detail: format!(
+                        "ACP & 模型实测通过 · 返回 “{}”",
+                        truncate_chars(got_text.trim(), 24)
+                    ),
+                }
+            } else {
+                let raw_err = got_err
+                    .or_else(|| err_lines.last().cloned())
+                    .unwrap_or_else(|| format!("exit {:?}", st.code()));
+                let lower = raw_err.to_lowercase();
+                AgentProbeResult {
+                    provider: provider.into(),
+                    ok: false,
+                    auth_required: lower.contains("api_key")
+                        || lower.contains("api key")
+                        || lower.contains("auth")
+                        || lower.contains("credential")
+                        || lower.contains("unauthorized"),
+                    protocol: "acp".into(),
+                    latency_ms,
+                    detail: truncate_chars(&raw_err, 120),
+                }
+            }
+        }
         "opencode" => {
             let Some(bin) = find_binary_in_path("opencode", &enriched) else {
                 return AgentProbeResult {
@@ -1752,6 +1984,71 @@ pub fn parse_stream_line(provider: &str, line: &str) -> Vec<ParsedLine> {
                     .and_then(|v| v.as_str())
                     .unwrap_or("Codex 执行失败");
                 out.push(ParsedLine::Error(msg.to_string()));
+            }
+        }
+        "dsh" => {
+            let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            match kind {
+                "session" => {
+                    if let Some(sid) = val.get("sessionId").and_then(|v| v.as_str()) {
+                        if !sid.is_empty() {
+                            out.push(ParsedLine::Session(sid.to_string()));
+                        }
+                    }
+                }
+                "text" => {
+                    if let Some(txt) = val.get("text").and_then(|v| v.as_str()) {
+                        if !txt.is_empty() {
+                            out.push(ParsedLine::Text(format!("{}\n", txt)));
+                        }
+                    }
+                }
+                "tool_call" => {
+                    let name = val.get("tool").and_then(|v| v.as_str()).unwrap_or("tool");
+                    let detail = val
+                        .get("input")
+                        .and_then(|inp| {
+                            inp.get("command")
+                                .or_else(|| inp.get("cmd"))
+                                .or_else(|| inp.get("path"))
+                                .or_else(|| inp.get("file_path"))
+                                .or_else(|| inp.get("query"))
+                                .and_then(|v| v.as_str())
+                        })
+                        .map(|s| truncate_chars(s, 72))
+                        .unwrap_or_default();
+                    out.push(ParsedLine::Tool(if detail.is_empty() {
+                        format!("调用工具 · {}", name)
+                    } else {
+                        format!("{} · {}", name, detail)
+                    }));
+                }
+                "error" => {
+                    let msg = val
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("DeepSeek Harness 执行失败");
+                    out.push(ParsedLine::Error(msg.to_string()));
+                }
+                "final" => {
+                    if let Some(sid) = val.get("sessionId").and_then(|v| v.as_str()) {
+                        if !sid.is_empty() {
+                            out.push(ParsedLine::Session(sid.to_string()));
+                        }
+                    }
+                    if let Some(reason) = val.get("reason") {
+                        let rk = reason.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+                        if rk == "error" || rk == "aborted" {
+                            let msg = reason
+                                .get("message")
+                                .or_else(|| reason.get("code"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("DeepSeek Harness 任务未完成");
+                            out.push(ParsedLine::Error(msg.to_string()));
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         "opencode" | "gemini" => {
@@ -2208,6 +2505,72 @@ fn build_provider_command(
             let preview = format!("gemini -p --output-format stream-json ({})", req.mode);
             Ok((cmd, preview, true))
         }
+        "dsh" => {
+            let bin = find_binary_in_path("dsh", enriched_path)
+                .ok_or_else(|| anyhow!("未在本机 PATH 中找到 `dsh` CLI"))?;
+            let mut cmd = Command::new(&bin);
+            cmd.args(["--profile", "headless"]);
+
+            // 若显式选择了模型或推理强度，通过临时 cordis patch 覆盖 agent-default-model
+            let custom_model = req.model.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let custom_effort = req
+                .effort
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| matches!(*s, "low" | "medium" | "high"));
+            if custom_model.is_some() || custom_effort.is_some() {
+                let mut patch_lines = vec![
+                    "- id: agent-default-model".to_string(),
+                    "  config:".to_string(),
+                ];
+                if let Some(m) = custom_model {
+                    patch_lines.push(format!("    model: {}", m));
+                }
+                if let Some(ef) = custom_effort {
+                    patch_lines.push(format!("    reasoningEffort: {}", ef));
+                }
+                let patch_path = std::env::temp_dir().join(format!(
+                    "kerno-dsh-patch-{}.yml",
+                    req.run_id.as_deref().unwrap_or("run")
+                ));
+                if std::fs::write(&patch_path, format!("{}\n", patch_lines.join("\n"))).is_ok() {
+                    cmd.args(["--patch", &patch_path.to_string_lossy()]);
+                }
+            }
+
+            cmd.args([
+                "--json",
+                "--permission-mode",
+                if is_readonly {
+                    "workspace-write"
+                } else {
+                    "danger-full-access"
+                },
+                "--approval-policy",
+                "never",
+            ]);
+            if let Some(sid) = resume_id {
+                cmd.args(["--session-id", sid]);
+            }
+            if is_readonly {
+                if let Some(ref cwd) = req.working_dir {
+                    let trimmed = cwd.trim();
+                    if !trimmed.is_empty() && Path::new(trimmed).is_absolute() {
+                        cmd.args(["--add-dir", trimmed]);
+                    }
+                }
+            }
+            cmd.arg("-");
+            let preview = format!(
+                "dsh --profile headless --json ({})",
+                if is_readonly {
+                    "workspace-write"
+                } else {
+                    "danger-full-access"
+                }
+            );
+            Ok((cmd, preview, true))
+        }
         "opencode" => {
             let bin = find_binary_in_path("opencode", enriched_path)
                 .ok_or_else(|| anyhow!("未在本机 PATH 中找到 `opencode` CLI"))?;
@@ -2586,6 +2949,30 @@ mod tests {
                 ParsedLine::Session("conv-agy-1".to_string()),
                 ParsedLine::Text("OK".to_string()),
             ]
+        );
+
+        let dsh_sess = r#"{"type":"session","sessionId":"session-dsh-1","cwd":"/tmp"}"#;
+        assert_eq!(
+            parse_stream_line("dsh", dsh_sess),
+            vec![ParsedLine::Session("session-dsh-1".to_string())]
+        );
+
+        let dsh_tool = r#"{"type":"tool_call","callId":"c1","tool":"bash","input":{"command":"kerno tree --json"}}"#;
+        assert_eq!(
+            parse_stream_line("dsh", dsh_tool),
+            vec![ParsedLine::Tool("bash · kerno tree --json".to_string())]
+        );
+
+        let dsh_text = r#"{"type":"text","text":"已完成修改"}"#;
+        assert_eq!(
+            parse_stream_line("dsh", dsh_text),
+            vec![ParsedLine::Text("已完成修改\n".to_string())]
+        );
+
+        let dsh_err = r#"{"type":"error","message":"Missing DEEPSEEK_API_KEY"}"#;
+        assert_eq!(
+            parse_stream_line("dsh", dsh_err),
+            vec![ParsedLine::Error("Missing DEEPSEEK_API_KEY".to_string())]
         );
     }
 

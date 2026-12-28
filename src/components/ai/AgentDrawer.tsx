@@ -496,8 +496,8 @@ export function AgentDrawer() {
             </div>
             <p className="agent-empty-sub">
               {locale === 'zh'
-                ? '统一接入本机 Antigravity / Codex / Claude / Gemini / OpenCode，支持多轮上下文续接与一键整次撤销。'
-                : 'Runs your local Antigravity, Codex, Claude, Gemini, or OpenCode CLI with multi-turn resume and 1-click undo.'}
+                ? '统一接入本机 Antigravity / Codex / DeepSeek Harness / Claude / Gemini / OpenCode，支持多轮上下文续接与一键整次撤销。'
+                : 'Runs your local Antigravity, Codex, DeepSeek Harness, Claude, Gemini, or OpenCode CLI with multi-turn resume and 1-click undo.'}
             </p>
             <div className="agent-quick-list">
               {quickPrompts.map((q) => (
