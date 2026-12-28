@@ -56,6 +56,45 @@ kbd {
   position: relative;
   z-index: 30;
   user-select: none;
+  flex-shrink: 0;
+  transition: width 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    min-width 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    padding 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.sidebar.is-resizing {
+  transition: none;
+}
+.sidebar.is-collapsed {
+  width: 0 !important;
+  min-width: 0 !important;
+  padding-left: 0;
+  padding-right: 0;
+  border-right: none;
+  overflow: hidden;
+  pointer-events: none;
+}
+.sidebar-resizer {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  width: 6px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 40;
+}
+.sidebar-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+  background: transparent;
+  transition: background var(--transition-fast);
+}
+.sidebar-resizer:hover::after,
+.sidebar-resizer.active::after {
+  background: var(--accent);
 }
 
 .sidebar-brand {

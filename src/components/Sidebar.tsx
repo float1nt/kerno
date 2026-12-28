@@ -54,11 +54,16 @@ export function Sidebar() {
   const showToast = useWorkspaceStore((s) => s.showToast);
   const flushActiveEditor = useWorkspaceStore((s) => s.flushActiveEditor);
   const updateItemIcon = useWorkspaceStore((s) => s.updateItemIcon);
+  const sidebarOpen = useWorkspaceStore((s) => s.sidebarOpen);
+  const sidebarWidth = useWorkspaceStore((s) => s.sidebarWidth);
+  const setSidebarOpen = useWorkspaceStore((s) => s.setSidebarOpen);
+  const setSidebarWidth = useWorkspaceStore((s) => s.setSidebarWidth);
   const { t } = useI18n();
 
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
+  const [resizing, setResizing] = useState(false);
   const [iconPickerTarget, setIconPickerTarget] = useState<{
     id: string;
     type: 'page' | 'database';
@@ -289,8 +294,42 @@ export function Sidebar() {
     });
   };
 
+  const handleStartResize = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = sidebarWidth;
+    setResizing(true);
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    const onMouseMove = (ev: MouseEvent) => {
+      const next = startWidth + (ev.clientX - startX);
+      if (next < 120) {
+        setSidebarOpen(false);
+        cleanup();
+        return;
+      }
+      setSidebarWidth(next);
+    };
+
+    const cleanup = () => {
+      setResizing(false);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', cleanup);
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', cleanup);
+  };
+
   return (
-    <aside className="sidebar">
+    <aside
+      className={`sidebar ${sidebarOpen ? '' : 'is-collapsed'} ${resizing ? 'is-resizing' : ''}`}
+      style={sidebarOpen ? { width: sidebarWidth, minWidth: sidebarWidth } : undefined}
+      aria-hidden={!sidebarOpen}
+    >
       <div className="sidebar-brand">
         <svg
           className="brand-dot"
@@ -572,6 +611,14 @@ export function Sidebar() {
         }}
         onClose={() => setIconPickerTarget(null)}
       />
+      {sidebarOpen && (
+        <div
+          className={`sidebar-resizer ${resizing ? 'active' : ''}`}
+          title={t.sidebarResizeTip}
+          onMouseDown={handleStartResize}
+          onDoubleClick={() => setSidebarWidth(260)}
+        />
+      )}
     </aside>
   );
 }

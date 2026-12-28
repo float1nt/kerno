@@ -90,6 +90,8 @@ interface WorkspaceState {
   locale: Locale;
   fullWidth: boolean;
   tocOpen: boolean;
+  sidebarOpen: boolean;
+  sidebarWidth: number;
   aiEnabled: boolean;
   aiDrawerOpen: boolean;
   aiProvider: string;
@@ -130,6 +132,9 @@ interface WorkspaceState {
   setLocale: (locale: Locale) => Promise<void>;
   toggleFullWidth: () => void;
   toggleToc: () => void;
+  toggleSidebar: () => void;
+  setSidebarOpen: (open: boolean) => void;
+  setSidebarWidth: (width: number) => void;
   setAiEnabled: (enabled: boolean) => void;
   setAiDrawerOpen: (open: boolean, selectedText?: string) => void;
   setAiProvider: (provider: string) => void;
@@ -170,6 +175,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   locale: loadPref<Locale>('kerno:locale', 'zh'),
   fullWidth: loadPref<string>('kerno:fullWidth', '0') === '1',
   tocOpen: loadPref<string>('kerno:tocOpen', '0') === '1',
+  sidebarOpen: loadPref<string>('kerno:sidebarOpen', '1') !== '0',
+  sidebarWidth: (() => {
+    const raw = Number(loadPref<string>('kerno:sidebarWidth', '260'));
+    return Number.isFinite(raw) ? Math.min(420, Math.max(200, Math.round(raw))) : 260;
+  })(),
   aiEnabled: loadPref<string>('kerno:aiEnabled', '1') !== '0',
   aiDrawerOpen: false,
   aiProvider: loadPref<string>('kerno:aiProvider', 'auto'),
@@ -747,6 +757,29 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       localStorage.setItem('kerno:tocOpen', next ? '1' : '0');
     } catch {}
     set({ tocOpen: next });
+  },
+
+  toggleSidebar() {
+    const next = !get().sidebarOpen;
+    try {
+      localStorage.setItem('kerno:sidebarOpen', next ? '1' : '0');
+    } catch {}
+    set({ sidebarOpen: next });
+  },
+
+  setSidebarOpen(open) {
+    try {
+      localStorage.setItem('kerno:sidebarOpen', open ? '1' : '0');
+    } catch {}
+    set({ sidebarOpen: open });
+  },
+
+  setSidebarWidth(width) {
+    const clamped = Math.min(420, Math.max(200, Math.round(width)));
+    try {
+      localStorage.setItem('kerno:sidebarWidth', String(clamped));
+    } catch {}
+    set({ sidebarWidth: clamped });
   },
 
   setAiEnabled(enabled) {

@@ -7,6 +7,7 @@ import {
   Maximize2,
   Minimize2,
   Moon,
+  PanelLeft,
   Redo2,
   Save,
   Sparkles,
@@ -69,9 +70,11 @@ export function App() {
   const theme = useWorkspaceStore((s) => s.theme);
   const fullWidth = useWorkspaceStore((s) => s.fullWidth);
   const tocOpen = useWorkspaceStore((s) => s.tocOpen);
+  const sidebarOpen = useWorkspaceStore((s) => s.sidebarOpen);
   const toggleTheme = useWorkspaceStore((s) => s.toggleTheme);
   const toggleFullWidth = useWorkspaceStore((s) => s.toggleFullWidth);
   const toggleToc = useWorkspaceStore((s) => s.toggleToc);
+  const toggleSidebar = useWorkspaceStore((s) => s.toggleSidebar);
   const aiEnabled = useWorkspaceStore((s) => s.aiEnabled);
   const aiDrawerOpen = useWorkspaceStore((s) => s.aiDrawerOpen);
   const setAiDrawerOpen = useWorkspaceStore((s) => s.setAiDrawerOpen);
@@ -159,6 +162,9 @@ export function App() {
         } else if (!e.shiftKey && keyLower === 's') {
           e.preventDefault();
           void handleManualSave();
+        } else if (!e.shiftKey && e.key === '\\') {
+          e.preventDefault();
+          toggleSidebar();
         } else if (!e.shiftKey && keyLower === 'j' && aiEnabled) {
           e.preventDefault();
           const sel = window.getSelection()?.toString().trim() ?? '';
@@ -203,7 +209,7 @@ export function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('mouseup', onMouseUp);
     };
-  }, [activeType, aiDrawerOpen, aiEnabled, editorActions, goBack, goForward, handleManualSave, setAiDrawerOpen]);
+  }, [activeType, aiDrawerOpen, aiEnabled, editorActions, goBack, goForward, handleManualSave, setAiDrawerOpen, toggleSidebar]);
 
   const activeNav = navItems.find((n) => n.id === activeId);
 
@@ -215,6 +221,15 @@ export function App() {
         <header className="topbar">
           <div className="topbar-left">
             <div className="topbar-nav-history">
+              <button
+                type="button"
+                className={`topbar-icon-btn ${sidebarOpen ? '' : 'active'}`}
+                title={sidebarOpen ? t.sidebarHide : t.sidebarShow}
+                aria-label={sidebarOpen ? t.sidebarHide : t.sidebarShow}
+                onClick={toggleSidebar}
+              >
+                <PanelLeft size={ICON_SIZE.md} />
+              </button>
               <button
                 type="button"
                 className="topbar-icon-btn"
