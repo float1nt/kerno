@@ -8,7 +8,7 @@
     "dev:server": "tsx watch server/index.ts",
     "dev:web": "vite",
     "build": "tsc --noEmit && vite build",
-    "test": "tsx --test server/engine.test.ts src/editor/treeDiff.test.ts",
+    "test": "tsx --test server/engine.test.ts src/editor/treeDiff.test.ts src/components/ai/agentSessionState.test.ts",
     "tauri": "tauri",
     "build:cli": "cargo build --manifest-path src-tauri/Cargo.toml --release --bin kerno-cli",
     "release:install": "bash scripts/install-macos.sh",

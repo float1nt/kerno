@@ -36,10 +36,7 @@ import {
 } from 'lucide-react';
 import { v7 as uuidv7 } from 'uuid';
 import type {
-  AgentMode,
   AgentProviderInfo,
-  AgentRunChanges,
-  AgentRunRecord,
   AgentStreamEvent,
   AgentThreadSummary,
 } from '../../../shared/types';
@@ -50,6 +47,25 @@ import { useWorkspaceStore } from '../../store/workspaceStore';
 import { BlockIcon } from '../icons/BlockIcon';
 import { AgentMarkdown } from './AgentMarkdown';
 import {
+  applyStreamEventToState,
+  beginLoadThread,
+  buildThreadSnapshot,
+  completeLoadThread,
+  createInitialSessionState,
+  deriveThreadTitle,
+  getActiveRunningJob,
+  hasRunningJobInThread,
+  markRunStartFailed,
+  patchRunInThread,
+  registerStartedRun,
+  releaseFinishedRunMapping,
+  removeThreadFromState,
+  switchToNewThreadDraft,
+  type AgentRunCard,
+  type AgentSessionStoreState,
+  type AgentThreadRuntime,
+} from './agentSessionState';
+import {
   formatEffortLabel,
   getProviderMonogram,
   getProviderVisualStatus,
@@ -57,30 +73,6 @@ import {
   resolveEffectiveEffort,
   shortProviderName,
 } from './ModelSelectorPopover';
-
-interface AgentRunCard {
-  id: string;
-  provider: string;
-  providerLabel: string;
-  modelLabel: string;
-  mode: AgentMode;
-  prompt: string;
-  targetId: string | null;
-  targetType: 'page' | 'database';
-  targetTitle: string;
-  selectedText?: string;
-  status: 'running' | 'done' | 'cancelled' | 'error';
-  text: string;
-  tools: string[];
-  errors: string[];
-  stderrLines: string[];
-  changes: AgentRunChanges | null;
-  undone: boolean;
-  inserted: boolean;
-  exitCode?: number;
-  createdAt: number;
-  updatedAt: number;
-}
 
 const LAST_THREAD_KEY = 'kerno:lastAgentThreadId';
 
@@ -91,59 +83,6 @@ function loadDrawerWidth(): number {
   } catch {
     return 408;
   }
-}
-
-function toRunRecord(c: AgentRunCard): AgentRunRecord {
-  return {
-    id: c.id,
-    provider: c.provider,
-    provider_label: c.providerLabel,
-    model_label: c.modelLabel,
-    mode: c.mode,
-    prompt: c.prompt,
-    target_id: c.targetId,
-    target_type: c.targetType,
-    target_title: c.targetTitle,
-    selected_text: c.selectedText ?? null,
-    status: c.status,
-    text: c.text,
-    tools: c.tools,
-    errors: c.errors,
-    stderr_lines: c.stderrLines,
-    changes: c.changes,
-    undone: c.undone,
-    inserted: c.inserted,
-    exit_code: c.exitCode ?? null,
-    created_at: c.createdAt,
-    updated_at: c.updatedAt,
-  };
-}
-
-function fromRunRecord(r: AgentRunRecord): AgentRunCard {
-  return {
-    id: r.id,
-    provider: r.provider,
-    providerLabel: r.provider_label,
-    modelLabel: r.model_label,
-    mode: r.mode,
-    prompt: r.prompt,
-    targetId: r.target_id,
-    targetType: r.target_type,
-    targetTitle: r.target_title,
-    selectedText: r.selected_text ?? undefined,
-    // 重启后若上次有未完成流，回落为已中止，避免永久锁死输入框
-    status: r.status === 'running' ? 'cancelled' : r.status,
-    text: r.text,
-    tools: r.tools ?? [],
-    errors: r.errors ?? [],
-    stderrLines: r.stderr_lines ?? [],
-    changes: r.changes ?? null,
-    undone: Boolean(r.undone),
-    inserted: Boolean(r.inserted),
-    exitCode: r.exit_code ?? undefined,
-    createdAt: r.created_at || Date.now(),
-    updatedAt: r.updated_at || Date.now(),
-  };
 }
 
 function formatRelativeTime(ts: number, locale: 'zh' | 'en'): string {
@@ -157,12 +96,6 @@ function formatRelativeTime(ts: number, locale: 'zh' | 'en'): string {
   const mm = String(d.getMonth() + 1).padStart(2, '0');
   const dd = String(d.getDate()).padStart(2, '0');
   return `${mm}-${dd}`;
-}
-
-function deriveThreadTitle(firstPrompt: string, fallbackTitle: string): string {
-  const cleaned = firstPrompt.replace(/\s+/g, ' ').trim();
-  if (!cleaned) return fallbackTitle || '新对话';
-  return cleaned.length > 34 ? `${cleaned.slice(0, 34)}…` : cleaned;
 }
 
 export function AgentDrawer() {
@@ -198,13 +131,14 @@ export function AgentDrawer() {
 
   const [providers, setProviders] = useState<AgentProviderInfo[]>([]);
   const [threads, setThreads] = useState<AgentThreadSummary[]>([]);
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
-  const [activeThreadCreatedAt, setActiveThreadCreatedAt] = useState<number>(0);
-  const [activeThreadTitle, setActiveThreadTitle] = useState<string>('');
+  const [sessionState, setSessionState] = useState<AgentSessionStoreState>(
+    createInitialSessionState,
+  );
+  const sessionStateRef = useRef<AgentSessionStoreState>(sessionState);
+  sessionStateRef.current = sessionState;
+
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyQuery, setHistoryQuery] = useState('');
-  const [runs, setRuns] = useState<AgentRunCard[]>([]);
-  const [sessionId, setSessionId] = useState<string | null>(null);
   const [prompt, setPrompt] = useState('');
   const [showCwdInput, setShowCwdInput] = useState(false);
   const [cwdDraft, setCwdDraft] = useState('');
@@ -219,18 +153,16 @@ export function AgentDrawer() {
   const feedRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const initializedHistoryRef = useRef(false);
-  const latestMetaRef = useRef({
-    threadId: activeThreadId,
-    createdAt: activeThreadCreatedAt,
-    title: activeThreadTitle,
-    provider: aiProvider,
-    model: aiModel,
-    effort: aiEffort,
-    sessionId,
-    targetId: activeId,
-    targetType: activeType,
-    targetTitle: 'Kerno',
-  });
+
+  const commitSessionState = useCallback(
+    (updater: (prev: AgentSessionStoreState) => AgentSessionStoreState) => {
+      const next = updater(sessionStateRef.current);
+      sessionStateRef.current = next;
+      setSessionState(next);
+      return next;
+    },
+    [],
+  );
 
   const activeNav = useMemo(
     () => navItems.find((n) => n.id === activeId) ?? null,
@@ -239,19 +171,6 @@ export function AgentDrawer() {
   const targetTitle = activeBreadcrumb?.title || activeNav?.title || 'Kerno';
   const targetIcon = activeBreadcrumb?.icon || activeNav?.icon || 'icon:file-text';
   const boundCwd = activeId ? aiWorkingDirs[activeId] ?? '' : '';
-
-  latestMetaRef.current = {
-    threadId: activeThreadId,
-    createdAt: activeThreadCreatedAt,
-    title: activeThreadTitle,
-    provider: aiProvider,
-    model: aiModel,
-    effort: aiEffort,
-    sessionId,
-    targetId: activeId,
-    targetType: activeType,
-    targetTitle,
-  };
 
   useEffect(() => {
     setCwdDraft(boundCwd);
@@ -268,68 +187,47 @@ export function AgentDrawer() {
     }
   }, []);
 
-  const persistSnapshot = useCallback(
-    async (
-      nextRuns: AgentRunCard[],
-      overrides?: Partial<{
-        threadId: string;
-        createdAt: number;
-        title: string;
-        provider: string;
-        model: string;
-        effort: string;
-        sessionId: string | null;
-      }>,
-    ) => {
-      const m = latestMetaRef.current;
-      const tid = overrides?.threadId ?? m.threadId;
-      if (!tid || nextRuns.length === 0) return;
-      const now = Date.now();
-      const firstRun = nextRuns[0];
-      const lastRun = nextRuns[nextRuns.length - 1];
-      const previewRaw = lastRun.text.trim() || lastRun.prompt;
-      const summary: AgentThreadSummary = {
-        id: tid,
-        title:
-          (overrides?.title ?? m.title) || deriveThreadTitle(firstRun.prompt, m.targetTitle),
-        provider: overrides?.provider ?? lastRun.provider ?? m.provider,
-        model: overrides?.model ?? m.model,
-        effort: overrides?.effort ?? m.effort,
-        session_id: overrides?.sessionId !== undefined ? overrides.sessionId : m.sessionId,
-        target_id: lastRun.targetId ?? m.targetId,
-        target_type: lastRun.targetType ?? m.targetType,
-        target_title: lastRun.targetTitle || m.targetTitle,
-        created_at: overrides?.createdAt ?? (m.createdAt || firstRun.createdAt || now),
-        updated_at: now,
-        run_count: nextRuns.length,
-        last_preview: previewRaw.replace(/\s+/g, ' ').slice(0, 120),
-      };
+  const persistThreadRuntime = useCallback(
+    async (thread: AgentThreadRuntime, releaseRunId?: string) => {
+      if (thread.runs.length === 0) return;
+      const { summary, records } = buildThreadSnapshot(thread);
       try {
-        await apiClient.saveAgentThreadSnapshot(summary, nextRuns.map(toRunRecord));
-        localStorage.setItem(LAST_THREAD_KEY, tid);
+        await apiClient.saveAgentThreadSnapshot(summary, records);
+        if (sessionStateRef.current.activeThreadId === thread.id) {
+          localStorage.setItem(LAST_THREAD_KEY, thread.id);
+        }
         await refreshThreads();
       } catch (err) {
         console.error('Failed to persist agent thread:', err);
+      } finally {
+        if (releaseRunId) {
+          commitSessionState((prev) => releaseFinishedRunMapping(prev, releaseRunId));
+        }
       }
     },
-    [refreshThreads],
+    [commitSessionState, refreshThreads],
   );
 
-  const openThreadById = useCallback(async (threadId: string) => {
-    try {
-      const detail = await apiClient.loadAgentThread(threadId);
-      if (!detail) return;
-      setActiveThreadId(detail.thread.id);
-      setActiveThreadCreatedAt(detail.thread.created_at);
-      setActiveThreadTitle(detail.thread.title);
-      setSessionId(detail.thread.session_id);
-      setRuns(detail.runs.map(fromRunRecord));
+  const openThreadById = useCallback(
+    async (threadId: string) => {
+      let requestSeq = 0;
+      commitSessionState((prev) => {
+        const begun = beginLoadThread(prev, threadId);
+        requestSeq = begun.requestSeq;
+        return begun.state;
+      });
       setHistoryOpen(false);
-      localStorage.setItem(LAST_THREAD_KEY, detail.thread.id);
-    } catch (err) {
-      console.error(err);
-    }
-  }, []);
+      localStorage.setItem(LAST_THREAD_KEY, threadId);
+
+      try {
+        const detail = await apiClient.loadAgentThread(threadId);
+        commitSessionState((prev) => completeLoadThread(prev, requestSeq, detail));
+      } catch (err) {
+        console.error(err);
+      }
+    },
+    [commitSessionState],
+  );
 
   const loadProviders = useCallback(async () => {
     try {
@@ -373,73 +271,36 @@ export function AgentDrawer() {
     let unlisten: (() => void) | null = null;
     void listen<AgentStreamEvent>('kerno://agent-event', (event) => {
       const ev = event.payload;
-      if (ev.kind === 'session' && ev.session_id) {
-        setSessionId(ev.session_id);
-        return;
-      }
-      if (ev.kind === 'finished' && ev.session_id) {
-        setSessionId(ev.session_id);
-      }
-      setRuns((prev) => {
-        const next = prev.map((run) => {
-          if (run.id !== ev.run_id) return run;
-          const now = Date.now();
-          if (ev.kind === 'text' && ev.text) {
-            return { ...run, text: run.text + ev.text, updatedAt: now };
-          }
-          if (ev.kind === 'tool' && ev.tool) {
-            return { ...run, tools: [...run.tools, ev.tool], updatedAt: now };
-          }
-          if (ev.kind === 'error' && ev.text) {
-            return { ...run, errors: [...run.errors, ev.text], updatedAt: now };
-          }
-          if (ev.kind === 'stderr' && ev.text) {
-            return {
-              ...run,
-              stderrLines: [...run.stderrLines.slice(-19), ev.text],
-              updatedAt: now,
-            };
-          }
-          if (ev.kind === 'finished') {
-            const exitCode = ev.exit_code ?? -1;
-            const cancelled = Boolean(ev.cancelled);
-            const hasErr = Boolean(ev.has_error) || exitCode !== 0 || run.errors.length > 0;
-            const status: AgentRunCard['status'] = cancelled
-              ? 'cancelled'
-              : hasErr
-                ? 'error'
-                : 'done';
-            return {
-              ...run,
-              status,
-              exitCode,
-              changes: ev.changes ?? null,
-              updatedAt: now,
-            };
-          }
-          return run;
-        });
-
-        if (ev.kind === 'finished') {
-          void persistSnapshot(next, {
-            sessionId: ev.session_id ?? latestMetaRef.current.sessionId,
-          });
-        }
-        return next;
+      let finishedThread: AgentThreadRuntime | null = null;
+      commitSessionState((prev) => {
+        const res = applyStreamEventToState(prev, ev);
+        finishedThread = res.finishedThread;
+        return res.changed ? res.state : prev;
       });
+      if (finishedThread) {
+        void persistThreadRuntime(finishedThread, ev.run_id);
+      }
     }).then((fn) => {
       unlisten = fn;
     });
     return () => {
       unlisten?.();
     };
-  }, [persistSnapshot]);
+  }, [commitSessionState, persistThreadRuntime]);
+
+  const activeThread = sessionState.activeThreadId
+    ? sessionState.threadsById[sessionState.activeThreadId] ?? null
+    : null;
+  const runs = activeThread?.runs ?? [];
+  const activeThreadTitle = activeThread?.title ?? '';
+  const sessionId = activeThread?.sessionId ?? null;
+  const activeRunningJob = getActiveRunningJob(sessionState);
 
   useEffect(() => {
     if (feedRef.current && !historyOpen) {
       feedRef.current.scrollTop = feedRef.current.scrollHeight;
     }
-  }, [runs, historyOpen]);
+  }, [runs, historyOpen, sessionState.activeThreadId]);
 
   const resolvedProviderId =
     aiProvider === 'auto'
@@ -471,7 +332,6 @@ export function AgentDrawer() {
 
   if (!aiEnabled || !open) return null;
 
-  const activeRun = runs.find((r) => r.status === 'running') ?? null;
   const resolvedStatus = getProviderVisualStatus(
     resolvedProvider,
     aiProbeResults[resolvedProviderId],
@@ -591,8 +451,19 @@ export function AgentDrawer() {
   };
 
   const handleSelectModel = (providerId: string, modelId: string, effort?: string) => {
-    if (providerId !== resolvedProviderId) {
-      setSessionId(null);
+    if (providerId !== resolvedProviderId && sessionStateRef.current.activeThreadId) {
+      const tid = sessionStateRef.current.activeThreadId;
+      commitSessionState((prev) => {
+        const th = prev.threadsById[tid];
+        if (!th || hasRunningJobInThread(prev, tid)) return prev;
+        return {
+          ...prev,
+          threadsById: {
+            ...prev.threadsById,
+            [tid]: { ...th, sessionId: null },
+          },
+        };
+      });
     }
     selectAiProviderAndModel(providerId, modelId, effort);
   };
@@ -616,27 +487,25 @@ export function AgentDrawer() {
   };
 
   const handleNewThread = () => {
-    if (activeRun) return;
-    setActiveThreadId(null);
-    setActiveThreadCreatedAt(0);
-    setActiveThreadTitle('');
-    setRuns([]);
-    setSessionId(null);
+    commitSessionState((prev) => switchToNewThreadDraft(prev));
     setHistoryOpen(false);
     localStorage.removeItem(LAST_THREAD_KEY);
     window.setTimeout(() => textareaRef.current?.focus(), 30);
   };
 
   const handleDeleteThread = async (threadId: string) => {
-    if (activeRun && activeThreadId === threadId) return;
+    if (hasRunningJobInThread(sessionStateRef.current, threadId)) {
+      showToast(
+        locale === 'zh'
+          ? '该会话仍在后台运行中，请先停止或等待完成后再删除'
+          : 'Cannot delete a running conversation',
+      );
+      return;
+    }
     try {
       await apiClient.deleteAgentThread(threadId);
-      if (activeThreadId === threadId) {
-        setActiveThreadId(null);
-        setActiveThreadCreatedAt(0);
-        setActiveThreadTitle('');
-        setRuns([]);
-        setSessionId(null);
+      commitSessionState((prev) => removeThreadFromState(prev, threadId) ?? prev);
+      if (localStorage.getItem(LAST_THREAD_KEY) === threadId) {
         localStorage.removeItem(LAST_THREAD_KEY);
       }
       await refreshThreads();
@@ -658,7 +527,7 @@ export function AgentDrawer() {
 
   const handleRun = async (overridePrompt?: string) => {
     const text = (overridePrompt ?? prompt).trim();
-    if (!text || activeRun) return;
+    if (!text || getActiveRunningJob(sessionStateRef.current)) return;
     if (!isTauriRuntime()) {
       showToast(locale === 'zh' ? '外部 AI 调度需在桌面端 Kerno.app 中运行' : 'Desktop app required');
       return;
@@ -667,14 +536,15 @@ export function AgentDrawer() {
     await flushActiveEditor();
 
     const now = Date.now();
-    const threadId = activeThreadId ?? uuidv7();
-    const threadCreated = activeThreadCreatedAt || now;
-    const threadTitle = activeThreadTitle || deriveThreadTitle(text, targetTitle);
-    if (!activeThreadId) {
-      setActiveThreadId(threadId);
-      setActiveThreadCreatedAt(threadCreated);
-      setActiveThreadTitle(threadTitle);
-    }
+    const curState = sessionStateRef.current;
+    const threadId = curState.activeThreadId ?? uuidv7();
+    const existingThread = curState.threadsById[threadId] ?? null;
+    const threadTitle = existingThread?.title || deriveThreadTitle(text, targetTitle);
+    const resumeSessionId =
+      resolvedProvider?.supports_resume && existingThread?.provider === resolvedProviderId
+        ? existingThread.sessionId
+        : null;
+
     setHistoryOpen(false);
 
     const runId = uuidv7();
@@ -706,19 +576,30 @@ export function AgentDrawer() {
       updatedAt: now,
     };
 
-    const nextRuns = [...runs, card];
-    setRuns(nextRuns);
+    let createdThread: AgentThreadRuntime | null = null;
+    commitSessionState((prev) => {
+      const reg = registerStartedRun(prev, {
+        threadId,
+        title: threadTitle,
+        provider: resolvedProviderId,
+        model: aiModel,
+        effort: effectiveEffort,
+        targetId: activeId,
+        targetType: activeType,
+        targetTitle,
+        run: card,
+        now,
+      });
+      createdThread = reg.thread;
+      return reg.state;
+    });
+
     setPrompt('');
     if (selectedText) setSelectedText('');
 
-    void persistSnapshot(nextRuns, {
-      threadId,
-      createdAt: threadCreated,
-      title: threadTitle,
-      provider: resolvedProviderId,
-      model: aiModel,
-      effort: effectiveEffort,
-    });
+    if (createdThread) {
+      void persistThreadRuntime(createdThread);
+    }
 
     try {
       await apiClient.startAgentRun({
@@ -727,7 +608,7 @@ export function AgentDrawer() {
         custom_command: resolvedProviderId === 'custom' ? aiCustomCommand : null,
         prompt: text,
         mode: aiMode,
-        session_id: resolvedProvider?.supports_resume ? sessionId : null,
+        session_id: resumeSessionId,
         page_id: activeType === 'page' ? activeId : null,
         db_id: activeType === 'database' ? activeId : null,
         page_title: targetTitle,
@@ -738,42 +619,51 @@ export function AgentDrawer() {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setRuns((prev) => {
-        const failed = prev.map((r) =>
-          r.id === runId
-            ? { ...r, status: 'error' as const, errors: [...r.errors, msg], updatedAt: Date.now() }
-            : r,
-        );
-        void persistSnapshot(failed, { threadId, createdAt: threadCreated, title: threadTitle });
-        return failed;
+      let failedThread: AgentThreadRuntime | null = null;
+      commitSessionState((prev) => {
+        const res = markRunStartFailed(prev, runId, msg);
+        failedThread = res.failedThread;
+        return res.state;
       });
+      if (failedThread) {
+        void persistThreadRuntime(failedThread, runId);
+      } else {
+        commitSessionState((prev) => releaseFinishedRunMapping(prev, runId));
+      }
       showToast(msg);
     }
   };
 
   const handleCancel = async () => {
-    if (!activeRun) return;
+    const running = getActiveRunningJob(sessionStateRef.current);
+    if (!running) return;
     try {
-      await apiClient.cancelAgentRun(activeRun.id);
+      await apiClient.cancelAgentRun(running.run.id);
     } catch (err) {
       console.error(err);
     }
   };
 
-  const handleUndoRun = async (run: AgentRunCard) => {
+  const handleUndoRun = async (ownerThreadId: string, run: AgentRunCard) => {
     if (!run.changes || run.changes.tx_ids.length === 0 || run.undone) return;
     setUndoingRunId(run.id);
     try {
       // 撤销前先落盘当前编辑器草稿，避免未保存编辑被漏检或冲突覆盖
       await flushActiveEditor();
       const res = await apiClient.undoAgentRun(run.id, run.changes.tx_ids);
-      setRuns((prev) => {
-        const updated = prev.map((r) =>
-          r.id === run.id ? { ...r, undone: true, updatedAt: Date.now() } : r,
-        );
-        void persistSnapshot(updated);
-        return updated;
+      let updatedThread: AgentThreadRuntime | null = null;
+      commitSessionState((prev) => {
+        const patched = patchRunInThread(prev, ownerThreadId, run.id, (r) => ({
+          ...r,
+          undone: true,
+          updatedAt: Date.now(),
+        }));
+        updatedThread = patched.thread;
+        return patched.state;
       });
+      if (updatedThread) {
+        void persistThreadRuntime(updatedThread);
+      }
       await handleExternalChange({
         max_seq: Date.now(),
         full_reload: true,
@@ -796,32 +686,32 @@ export function AgentDrawer() {
     }
   };
 
-  const handleInsertDraft = async (run: AgentRunCard) => {
+  const handleInsertDraft = async (ownerThreadId: string, run: AgentRunCard) => {
     if (!activeId || activeType !== 'page' || !run.text.trim() || run.inserted) return;
     setInsertingRunId(run.id);
     try {
       await flushActiveEditor();
       const res = await apiClient.insertAgentDraft(activeId, run.text.trim(), run.id);
-      setRuns((prev) => {
-        const updated = prev.map((r) =>
-          r.id === run.id
-            ? {
-                ...r,
-                inserted: true,
-                updatedAt: Date.now(),
-                changes: {
-                  tx_ids: [...(r.changes?.tx_ids ?? []), res.tx_id],
-                  op_count: (r.changes?.op_count ?? 0) + res.block_count,
-                  affected_items: r.changes?.affected_items ?? [
-                    { id: activeId, title: targetTitle, icon: targetIcon, item_type: 'page' },
-                  ],
-                },
-              }
-            : r,
-        );
-        void persistSnapshot(updated);
-        return updated;
+      let updatedThread: AgentThreadRuntime | null = null;
+      commitSessionState((prev) => {
+        const patched = patchRunInThread(prev, ownerThreadId, run.id, (r) => ({
+          ...r,
+          inserted: true,
+          updatedAt: Date.now(),
+          changes: {
+            tx_ids: [...(r.changes?.tx_ids ?? []), res.tx_id],
+            op_count: (r.changes?.op_count ?? 0) + res.block_count,
+            affected_items: r.changes?.affected_items ?? [
+              { id: activeId, title: targetTitle, icon: targetIcon, item_type: 'page' },
+            ],
+          },
+        }));
+        updatedThread = patched.thread;
+        return patched.state;
       });
+      if (updatedThread) {
+        void persistThreadRuntime(updatedThread);
+      }
       await handleExternalChange({
         max_seq: Date.now(),
         full_reload: false,
@@ -912,7 +802,6 @@ export function AgentDrawer() {
           <button
             type="button"
             className="topbar-icon-btn"
-            disabled={Boolean(activeRun)}
             title={locale === 'zh' ? '新建对话' : 'New thread'}
             aria-label={locale === 'zh' ? '新建对话' : 'New thread'}
             onClick={handleNewThread}
@@ -964,7 +853,6 @@ export function AgentDrawer() {
             <button
               type="button"
               className="agent-history-new-btn"
-              disabled={Boolean(activeRun)}
               onClick={handleNewThread}
             >
               <Plus size={12} />
@@ -988,7 +876,8 @@ export function AgentDrawer() {
               </div>
             ) : (
               filteredThreads.map((th) => {
-                const isCurrent = th.id === activeThreadId;
+                const isCurrent = th.id === sessionState.activeThreadId;
+                const isRunning = hasRunningJobInThread(sessionState, th.id);
                 return (
                   <div
                     key={th.id}
@@ -1000,10 +889,17 @@ export function AgentDrawer() {
                         {getProviderMonogram(th.provider)}
                       </span>
                       <strong className="agent-history-item-title">{th.title}</strong>
-                      <span className="agent-history-time">
-                        <Clock size={10} />
-                        {formatRelativeTime(th.updated_at, locale)}
-                      </span>
+                      {isRunning ? (
+                        <span className="agent-session-pill">
+                          <span className="agent-session-dot" />
+                          <span>{locale === 'zh' ? '运行中' : 'Running'}</span>
+                        </span>
+                      ) : (
+                        <span className="agent-history-time">
+                          <Clock size={10} />
+                          {formatRelativeTime(th.updated_at, locale)}
+                        </span>
+                      )}
                     </div>
                     {th.last_preview && (
                       <div className="agent-history-preview">{th.last_preview}</div>
@@ -1017,17 +913,19 @@ export function AgentDrawer() {
                           {th.target_title}
                         </span>
                       )}
-                      <button
-                        type="button"
-                        className="agent-history-del"
-                        title={locale === 'zh' ? '删除对话' : 'Delete conversation'}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleDeleteThread(th.id);
-                        }}
-                      >
-                        <Trash2 size={12} />
-                      </button>
+                      {!isRunning && (
+                        <button
+                          type="button"
+                          className="agent-history-del"
+                          title={locale === 'zh' ? '删除对话' : 'Delete conversation'}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleDeleteThread(th.id);
+                          }}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -1039,6 +937,22 @@ export function AgentDrawer() {
         <>
           {/* 对话与变更流区 */}
           <div ref={feedRef} className="agent-feed">
+            {activeRunningJob && activeRunningJob.threadId !== sessionState.activeThreadId && (
+              <button
+                type="button"
+                className="agent-recent-history-pill"
+                onClick={() => void openThreadById(activeRunningJob.threadId)}
+              >
+                <Loader2 size={12} className="spin" />
+                <span>
+                  {locale === 'zh'
+                    ? '另一个会话正在后台执行中，点击切回查看'
+                    : 'Another conversation is running in background'}
+                </span>
+                <ArrowRight size={12} />
+              </button>
+            )}
+
             {runs.length === 0 ? (
               <div className="agent-empty">
                 <div className="agent-empty-hero">
@@ -1062,6 +976,7 @@ export function AgentDrawer() {
                         key={q.title}
                         type="button"
                         className="agent-quick-chip"
+                        disabled={Boolean(activeRunningJob)}
                         onClick={() => void handleRun(q.prompt)}
                       >
                         <span className="agent-quick-ic">
@@ -1094,6 +1009,7 @@ export function AgentDrawer() {
               </div>
             ) : (
               runs.map((run) => {
+                const ownerTid = sessionState.activeThreadId ?? '';
                 const toolsOpen = Boolean(expandedTools[run.id]);
                 const hasChanges = Boolean(run.changes && run.changes.tx_ids.length > 0);
                 const canInsertDraft =
@@ -1219,7 +1135,7 @@ export function AgentDrawer() {
                             <button
                               type="button"
                               className="agent-turn-action-btn"
-                              disabled={Boolean(activeRun)}
+                              disabled={Boolean(activeRunningJob)}
                               onClick={() => void handleRun(run.prompt)}
                             >
                               <RotateCw size={11} />
@@ -1230,7 +1146,7 @@ export function AgentDrawer() {
                                 type="button"
                                 className={`agent-turn-action-btn ${run.inserted ? 'done' : 'primary'}`}
                                 disabled={run.inserted || insertingRunId === run.id}
-                                onClick={() => void handleInsertDraft(run)}
+                                onClick={() => void handleInsertDraft(ownerTid, run)}
                               >
                                 {insertingRunId === run.id ? (
                                   <Loader2 size={11} className="spin" />
@@ -1265,7 +1181,7 @@ export function AgentDrawer() {
                                   type="button"
                                   className={`agent-undo-btn ${run.undone ? 'done' : ''}`}
                                   disabled={run.undone || undoingRunId === run.id}
-                                  onClick={() => void handleUndoRun(run)}
+                                  onClick={() => void handleUndoRun(ownerTid, run)}
                                 >
                                   {undoingRunId === run.id ? (
                                     <Loader2 size={11} className="spin" />
@@ -1437,7 +1353,7 @@ export function AgentDrawer() {
                     : 'Ask or edit with your local AI… (Enter to send)'
                 }
                 value={prompt}
-                disabled={Boolean(activeRun)}
+                disabled={Boolean(activeRunningJob)}
                 onChange={(e) => setPrompt(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -1455,7 +1371,7 @@ export function AgentDrawer() {
                   activeEffort={aiEffort}
                   probeResults={aiProbeResults}
                   probingProvider={probingProvider}
-                  disabled={Boolean(activeRun)}
+                  disabled={Boolean(activeRunningJob)}
                   onSelect={handleSelectModel}
                   onChangeEffort={setAiEffort}
                   onProbe={handleProbe}
@@ -1467,7 +1383,7 @@ export function AgentDrawer() {
                   <button
                     type="button"
                     className={`agent-mode-pill ${aiMode === 'edit' ? 'is-edit' : 'is-readonly'}`}
-                    disabled={Boolean(activeRun)}
+                    disabled={Boolean(activeRunningJob)}
                     title={
                       aiMode === 'edit'
                         ? locale === 'zh'
@@ -1491,7 +1407,7 @@ export function AgentDrawer() {
                     </span>
                   </button>
 
-                  {activeRun ? (
+                  {activeRunningJob ? (
                     <button
                       type="button"
                       className="agent-stop-circle"
