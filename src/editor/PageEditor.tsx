@@ -13,11 +13,18 @@ import {
   ArrowLeft,
   ArrowUpRight,
   AtSign,
+  ChevronRightSquare,
+  Copy,
   Database,
+  Download,
+  FileDown,
   FilePlus2,
+  GitBranch,
+  Info,
   Link2,
   Loader2,
   PlusCircle,
+  Printer,
   Quote,
   Sigma,
 } from 'lucide-react';
@@ -36,6 +43,11 @@ import { BlockIcon } from '../components/icons/BlockIcon';
 import { IconPicker } from '../components/icons/IconPicker';
 import { CodeLangPicker } from './CodeLangPicker';
 import { ImageLightbox, type LightboxImage } from './ImageLightbox';
+import {
+  looksLikeRichMarkdown,
+  parseMarkdownToEditorBlocks,
+  serializePageToMarkdown,
+} from './markdownSmartPaste';
 
 function buildDefaultDatabaseSchemaOps(dbId: string, locale: Locale): MutationOp[] {
   const t = getMessages(locale);
@@ -125,6 +137,7 @@ function InnerBlockNoteEditor({
   const registerEditorActions = useWorkspaceStore((s) => s.registerEditorActions);
   const setActiveBreadcrumb = useWorkspaceStore((s) => s.setActiveBreadcrumb);
   const selectItem = useWorkspaceStore((s) => s.selectItem);
+  const showToast = useWorkspaceStore((s) => s.showToast);
   const theme = useWorkspaceStore((s) => s.theme);
   const fullWidth = useWorkspaceStore((s) => s.fullWidth);
   const tocOpen = useWorkspaceStore((s) => s.tocOpen);
@@ -135,7 +148,9 @@ function InnerBlockNoteEditor({
   const [title, setTitle] = useState(pageMeta.title || page.plain_text || '');
   const [icon, setIcon] = useState(pageMeta.icon || 'icon:file-text');
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const iconBtnRef = useRef<HTMLButtonElement | null>(null);
+  const exportWrapRef = useRef<HTMLDivElement | null>(null);
   const editorSurfaceRef = useRef<HTMLDivElement | null>(null);
   const isComposingRef = useRef(false);
   const [codeLangPicker, setCodeLangPicker] = useState<{
@@ -166,6 +181,74 @@ function InnerBlockNoteEditor({
 
   // 接管 BlockNote 代码块原生 <select>：解决 macOS WKWebView 下 ProseMirror 抢焦点导致无法切换语言的问题，
   // 并替换为 Kerno 统一风格的可搜索语言选择器
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (exportWrapRef.current?.contains(e.target as Node)) return;
+      setExportMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDocDown);
+    return () => document.removeEventListener('mousedown', onDocDown);
+  }, [exportMenuOpen]);
+
+  // Markdown 智能粘贴：从 AI 对话 / GitHub / Obsidian / 飞书复制带标题、公式、Mermaid、表格、代码块的纯文本 Markdown 时自动转为原生块
+  useEffect(() => {
+    const surface = editorSurfaceRef.current;
+    if (!surface) return;
+
+    const handleSmartPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target?.closest('.kerno-mermaid-editor, .kerno-math-editor-panel')
+      ) {
+        return;
+      }
+      const dt = e.clipboardData;
+      if (!dt) return;
+      // 若剪贴板含图片文件，交给 BlockNote 原生图片上传处理
+      if (Array.from(dt.files).some((f) => f.type.startsWith('image/'))) return;
+
+      const plain = dt.getData('text/plain');
+      if (!plain || !looksLikeRichMarkdown(plain)) return;
+
+      // 若光标当前在代码块内部，保持纯文本粘贴
+      const view = editor.prosemirrorView;
+      if (view && view.state.selection.$from.parent.type.spec.code) return;
+
+      const parsed = parseMarkdownToEditorBlocks(plain);
+      if (parsed.length === 0) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      try {
+        const currentBlock = editor.getTextCursorPosition().block;
+        const isEmptyPara =
+          currentBlock.type === 'paragraph' &&
+          Array.isArray(currentBlock.content) &&
+          currentBlock.content.length === 0;
+        if (isEmptyPara) {
+          editor.replaceBlocks([currentBlock], parsed as never);
+        } else {
+          editor.insertBlocks(parsed as never, currentBlock, 'after');
+        }
+        controllerRef.current?.markDirty();
+        showToast(
+          locale === 'zh'
+            ? `已智能转换粘贴的 Markdown（${parsed.length} 个块）`
+            : `Smart-pasted ${parsed.length} Markdown block(s)`,
+        );
+      } catch (err) {
+        console.error('[SmartPaste] failed:', err);
+      }
+    };
+
+    surface.addEventListener('paste', handleSmartPaste, true);
+    return () => surface.removeEventListener('paste', handleSmartPaste, true);
+  }, [editor, locale, showToast]);
+
   useEffect(() => {
     const surface = editorSurfaceRef.current;
     if (!surface) return;
@@ -653,6 +736,94 @@ function InnerBlockNoteEditor({
     [editor],
   );
 
+  /** 插入高亮提示框（Callout） */
+  const insertCalloutAtCursor = useCallback(
+    (variant: 'info' | 'tip' | 'warning' | 'danger' | 'note' = 'info') => {
+      const currentBlock = editor.getTextCursorPosition().block;
+      editor.updateBlock(currentBlock, {
+        type: 'callout' as const,
+        props: { variant },
+      } as never);
+      controllerRef.current?.markDirty();
+    },
+    [editor],
+  );
+
+  /** 插入可折叠块（Toggle） */
+  const insertToggleAtCursor = useCallback(() => {
+    const currentBlock = editor.getTextCursorPosition().block;
+    editor.updateBlock(currentBlock, {
+      type: 'toggle' as const,
+      props: { collapsed: false },
+    } as never);
+    controllerRef.current?.markDirty();
+  }, [editor]);
+
+  /** 插入原生 Mermaid 矢量流程图/时序图块 */
+  const insertMermaidAtCursor = useCallback(
+    (code = '') => {
+      const newBlock = {
+        id: uuidv7(),
+        type: 'mermaid' as const,
+        props: { code, caption: '' },
+      };
+      const currentBlock = editor.getTextCursorPosition().block;
+      const isEmptyPara =
+        currentBlock.type === 'paragraph' &&
+        Array.isArray(currentBlock.content) &&
+        currentBlock.content.length === 0;
+      if (isEmptyPara) {
+        editor.replaceBlocks([currentBlock], [newBlock] as never);
+      } else {
+        editor.insertBlocks([newBlock] as never, currentBlock, 'after');
+      }
+      controllerRef.current?.markDirty();
+    },
+    [editor],
+  );
+
+  const handleExportSingleMarkdown = () => {
+    setExportMenuOpen(false);
+    const md = serializePageToMarkdown(
+      title || t.untitledPage,
+      editor.document as unknown as EditorBlockLike[],
+      parentDb?.title,
+    );
+    const safeName = (title || 'untitled')
+      .replace(/[\\/:*?"<>|]/g, '_')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 80);
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${safeName || 'kerno-page'}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(locale === 'zh' ? `已导出 ${safeName || 'kerno-page'}.md` : 'Markdown exported');
+  };
+
+  const handleCopySingleMarkdown = async () => {
+    setExportMenuOpen(false);
+    const md = serializePageToMarkdown(
+      title || t.untitledPage,
+      editor.document as unknown as EditorBlockLike[],
+      parentDb?.title,
+    );
+    try {
+      await navigator.clipboard.writeText(md);
+      showToast(locale === 'zh' ? '已复制整页 Markdown 到剪贴板' : 'Copied page as Markdown');
+    } catch {
+      showToast(t.toastCopyFailed);
+    }
+  };
+
+  const handlePrintPdf = () => {
+    setExportMenuOpen(false);
+    window.setTimeout(() => window.print(), 60);
+  };
+
   /** 行内输入 `$公式$` 后自动转为可交互 KaTeX 行内公式节点（支持 Cmd+Z 撤销） */
   const tryConvertInlineMathAtCursor = useCallback(() => {
     if (isComposingRef.current || editor.suggestionMenus.shown) return;
@@ -772,6 +943,36 @@ function InnerBlockNoteEditor({
           },
         },
         {
+          title: locale === 'zh' ? '高亮提示框' : 'Callout',
+          subtext: locale === 'zh' ? '带语义底色与图标的重点提示块' : 'Highlighted info/tip/warning block',
+          group: t.slashGroupWorkspace,
+          icon: <Info size={16} />,
+          aliases: ['callout', 'alert', 'note', 'tip', 'warning', '提示', '提示框', '高亮', 'tishi', 'gaoliang', 'ts'],
+          onItemClick: () => {
+            insertCalloutAtCursor('info');
+          },
+        },
+        {
+          title: locale === 'zh' ? '折叠块' : 'Toggle',
+          subtext: locale === 'zh' ? '可展开/收起内部子块，收纳长细节与日志' : 'Collapsible section for nested blocks',
+          group: t.slashGroupWorkspace,
+          icon: <ChevronRightSquare size={16} />,
+          aliases: ['toggle', 'collapse', 'details', '折叠', '折叠块', '收起', 'zhedie', 'zd'],
+          onItemClick: () => {
+            insertToggleAtCursor();
+          },
+        },
+        {
+          title: locale === 'zh' ? 'Mermaid 图表' : 'Mermaid Diagram',
+          subtext: locale === 'zh' ? '原生渲染高清晰流程图、时序图、状态图与架构图' : 'Render crisp vector flowcharts & sequence diagrams',
+          group: t.slashGroupWorkspace,
+          icon: <GitBranch size={16} />,
+          aliases: ['mermaid', 'diagram', 'flowchart', 'sequence', '流程图', '时序图', '架构图', '图表', 'liuchengtu', 'shixutu', 'jiagoutu', 'mmd'],
+          onItemClick: () => {
+            insertMermaidAtCursor('');
+          },
+        },
+        {
           title: t.slashMathTitle,
           subtext: t.slashMathSub,
           group: t.slashGroupWorkspace,
@@ -820,6 +1021,10 @@ function InnerBlockNoteEditor({
       insertInlineDatabaseAtCursor,
       insertLinkedViewAtCursor,
       insertMathBlockAtCursor,
+      insertCalloutAtCursor,
+      insertToggleAtCursor,
+      insertMermaidAtCursor,
+      locale,
       t,
     ],
   );
@@ -1035,13 +1240,62 @@ function InnerBlockNoteEditor({
 
           <div className="page-meta-bar">
             <span>{t.editorHint}</span>
-            <button
-              type="button"
-              className="ghost-btn"
-              onClick={() => void insertSubPageAtCursor(false)}
-            >
-              <FilePlus2 size={14} /> {t.insertSubPage}
-            </button>
+            <div className="page-meta-actions">
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={() => void insertSubPageAtCursor(false)}
+              >
+                <FilePlus2 size={14} /> {t.insertSubPage}
+              </button>
+              <div ref={exportWrapRef} className="page-export-wrap">
+                <button
+                  type="button"
+                  className={`ghost-btn ${exportMenuOpen ? 'active' : ''}`}
+                  onClick={() => setExportMenuOpen((v) => !v)}
+                >
+                  <Download size={14} /> {locale === 'zh' ? '导出' : 'Export'}
+                </button>
+                {exportMenuOpen && (
+                  <div className="page-export-menu">
+                    <button
+                      type="button"
+                      className="page-export-item"
+                      onClick={handleExportSingleMarkdown}
+                    >
+                      <FileDown size={14} />
+                      <div>
+                        <strong>{locale === 'zh' ? '导出 Markdown (.md)' : 'Export Markdown (.md)'}</strong>
+                        <span>{locale === 'zh' ? '含公式、Mermaid 与提示框' : 'Includes math, Mermaid & callouts'}</span>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      className="page-export-item"
+                      onClick={() => void handleCopySingleMarkdown()}
+                    >
+                      <Copy size={14} />
+                      <div>
+                        <strong>{locale === 'zh' ? '复制为 Markdown' : 'Copy as Markdown'}</strong>
+                        <span>{locale === 'zh' ? '直接粘贴到飞书 / GitHub' : 'Ready to paste anywhere'}</span>
+                      </div>
+                    </button>
+                    <div className="page-export-sep" />
+                    <button
+                      type="button"
+                      className="page-export-item"
+                      onClick={handlePrintPdf}
+                    >
+                      <Printer size={14} />
+                      <div>
+                        <strong>{locale === 'zh' ? '导出 / 打印 PDF' : 'Export / Print PDF'}</strong>
+                        <span>{locale === 'zh' ? '纯净白底矢量排版' : 'Clean print-grade layout'}</span>
+                      </div>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
         </div>
 

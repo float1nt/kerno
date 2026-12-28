@@ -7,6 +7,7 @@ import { useWorkspaceStore } from '../store/workspaceStore';
 import { DatabaseHost } from '../components/database/DatabaseHost';
 import { BlockIcon } from '../components/icons/BlockIcon';
 import { InlineMathContent, MathBlock } from './MathBlocks';
+import { CalloutBlock, MermaidBlock, ToggleBlock } from './RichBlocks';
 
 const ISOLATED_EVENTS = [
   'keydown',
@@ -292,7 +293,10 @@ export const appBlockSchema = BlockNoteSchema.create({
   blockSpecs: {
     ...defaultBlockSpecs,
     quote: QuoteBlock,
+    callout: CalloutBlock,
+    toggle: ToggleBlock,
     math: MathBlock,
+    mermaid: MermaidBlock,
     subPage: SubPageBlock,
     inlineDatabase: InlineDatabaseBlock,
     linkedView: LinkedViewBlock,

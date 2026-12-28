@@ -584,6 +584,37 @@ pub fn export_markdown_directory(
                         lines.push(format!("{}> {}", indent, inline_md));
                         lines.push(String::new());
                     }
+                    "callout" => {
+                        let variant = blk
+                            .content
+                            .get("props")
+                            .and_then(|p| p.get("variant"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("info")
+                            .to_uppercase();
+                        lines.push(format!("{}> [!{}]", indent, variant));
+                        lines.push(format!("{}> {}", indent, inline_md));
+                        lines.push(String::new());
+                    }
+                    "toggle" => {
+                        lines.push(format!("{}<details><summary>{}</summary>", indent, inline_md));
+                        lines.push(String::new());
+                    }
+                    "mermaid" => {
+                        let code = blk
+                            .content
+                            .get("props")
+                            .and_then(|p| p.get("code"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(&blk.plain_text)
+                            .trim();
+                        if !code.is_empty() {
+                            lines.push(format!("{}```mermaid", indent));
+                            lines.push(code.to_string());
+                            lines.push(format!("{}```", indent));
+                            lines.push(String::new());
+                        }
+                    }
                     "math" => {
                         let latex = blk
                             .content
@@ -1258,18 +1289,26 @@ pub fn import_markdown_files(
                 }
                 Event::Start(Tag::CodeBlock(kind)) => {
                     let lang = match kind {
-                        CodeBlockKind::Fenced(l) => l.to_string(),
+                        CodeBlockKind::Fenced(l) => l.trim().to_string(),
                         CodeBlockKind::Indented => "text".to_string(),
                     };
                     in_code_block = true;
-                    cur_type = Some("codeBlock".to_string());
-                    cur_props = json!({ "language": if lang.is_empty() { "text" } else { &lang } });
+                    if lang.eq_ignore_ascii_case("mermaid") {
+                        cur_type = Some("mermaid".to_string());
+                        cur_props = json!({ "code": "", "caption": "" });
+                    } else {
+                        cur_type = Some("codeBlock".to_string());
+                        cur_props = json!({ "language": if lang.is_empty() { "text" } else { &lang } });
+                    }
                 }
                 Event::End(TagEnd::CodeBlock) => {
                     in_code_block = false;
                     let code = std::mem::take(&mut text_buf);
                     let trimmed = code.trim_end_matches('\n').to_string();
-                    if !trimmed.is_empty() {
+                    if cur_type.as_deref() == Some("mermaid") {
+                        cur_props = json!({ "code": trimmed, "caption": "" });
+                        cur_plain.push_str(&trimmed);
+                    } else if !trimmed.is_empty() {
                         cur_inline.push(json!({ "type": "text", "text": trimmed, "styles": {} }));
                         cur_plain.push_str(&trimmed);
                     }
@@ -1650,6 +1689,37 @@ pub fn render_page_to_markdown(conn: &Connection, bundle: &PageBundle) -> Result
                     lines.push(format!("{}> {}", indent, inline_md));
                     lines.push(String::new());
                 }
+                "callout" => {
+                    let variant = blk
+                        .content
+                        .get("props")
+                        .and_then(|p| p.get("variant"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("info")
+                        .to_uppercase();
+                    lines.push(format!("{}> [!{}]", indent, variant));
+                    lines.push(format!("{}> {}", indent, inline_md));
+                    lines.push(String::new());
+                }
+                "toggle" => {
+                    lines.push(format!("{}<details><summary>{}</summary>", indent, inline_md));
+                    lines.push(String::new());
+                }
+                "mermaid" => {
+                    let code = blk
+                        .content
+                        .get("props")
+                        .and_then(|p| p.get("code"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&blk.plain_text)
+                        .trim();
+                    if !code.is_empty() {
+                        lines.push(format!("{}```mermaid", indent));
+                        lines.push(code.to_string());
+                        lines.push(format!("{}```", indent));
+                        lines.push(String::new());
+                    }
+                }
                 "math" => {
                     let latex = blk
                         .content
@@ -1901,18 +1971,26 @@ pub fn parse_markdown_to_block_ops(
             }
             Event::Start(Tag::CodeBlock(kind)) => {
                 let lang = match kind {
-                    CodeBlockKind::Fenced(l) => l.to_string(),
+                    CodeBlockKind::Fenced(l) => l.trim().to_string(),
                     CodeBlockKind::Indented => "text".to_string(),
                 };
                 in_code_block = true;
-                cur_type = Some("codeBlock".to_string());
-                cur_props = json!({ "language": if lang.is_empty() { "text" } else { &lang } });
+                if lang.eq_ignore_ascii_case("mermaid") {
+                    cur_type = Some("mermaid".to_string());
+                    cur_props = json!({ "code": "", "caption": "" });
+                } else {
+                    cur_type = Some("codeBlock".to_string());
+                    cur_props = json!({ "language": if lang.is_empty() { "text" } else { &lang } });
+                }
             }
             Event::End(TagEnd::CodeBlock) => {
                 in_code_block = false;
                 let code = std::mem::take(&mut text_buf);
                 let trimmed = code.trim_end_matches('\n').to_string();
-                if !trimmed.is_empty() {
+                if cur_type.as_deref() == Some("mermaid") {
+                    cur_props = json!({ "code": trimmed, "caption": "" });
+                    cur_plain.push_str(&trimmed);
+                } else if !trimmed.is_empty() {
                     cur_inline.push(json!({ "type": "text", "text": trimmed, "styles": {} }));
                     cur_plain.push_str(&trimmed);
                 }

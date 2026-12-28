@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { diffDocumentToOps, type BlockSnap, type EditorBlockLike } from './treeDiff.ts';
+import {
+  looksLikeRichMarkdown,
+  parseMarkdownToEditorBlocks,
+  serializePageToMarkdown,
+} from './markdownSmartPaste.ts';
 
 function makePara(id: string, text: string, children: EditorBlockLike[] = []): EditorBlockLike {
   return {
@@ -189,4 +194,49 @@ test('math block and inlineMath extract latex into plain_text for FTS5 and diff 
     assert.equal(ops2[0].id, 'm-1');
     assert.equal(ops2[0].plain_text, '\\int_0^1 x^2 dx');
   }
+});
+
+test('smart Markdown paste & single-page export roundtrip callout, toggle, mermaid, math, and tables', () => {
+  const sampleMd = [
+    '## 架构总览',
+    '',
+    '> [!WARNING]',
+    '> 高并发场景请开启 WAL 模式与行内公式 $O(n \\log n)$。',
+    '',
+    '```mermaid',
+    'flowchart LR',
+    '  A[输入] --> B[处理]',
+    '```',
+    '',
+    '| 模块 | 状态 |',
+    '| --- | --- |',
+    '| 内核 | 就绪 |',
+    '',
+    '$$',
+    'E = mc^2',
+    '$$',
+  ].join('\n');
+
+  assert.equal(looksLikeRichMarkdown(sampleMd), true);
+  assert.equal(looksLikeRichMarkdown('普通一句话粘贴'), false);
+
+  const blocks = parseMarkdownToEditorBlocks(sampleMd);
+  assert.deepEqual(
+    blocks.map((b) => b.type),
+    ['heading', 'callout', 'mermaid', 'table', 'math'],
+  );
+
+  // treeDiff 索引 mermaid 源码文本
+  const { ops } = diffDocumentToOps('page-rich', blocks, new Map(), new Set());
+  const mmdOp = ops.find((o) => o.op === 'upsert_block' && o.type === 'mermaid');
+  assert.ok(mmdOp && mmdOp.op === 'upsert_block');
+  assert.ok(mmdOp.plain_text.includes('flowchart LR'));
+
+  // 单页 Markdown 导出还原全部结构
+  const exported = serializePageToMarkdown('架构文档', blocks, '技术知识库');
+  assert.ok(exported.includes('# 架构文档'));
+  assert.ok(exported.includes('> [!WARNING]'));
+  assert.ok(exported.includes('```mermaid'));
+  assert.ok(exported.includes('E = mc^2'));
+  assert.ok(exported.includes('| 模块 | 状态 |'));
 });

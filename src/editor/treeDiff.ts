@@ -75,6 +75,15 @@ export function extractBlockTextAndMentions(block: EditorBlockLike): {
       contentPayload: { props: { latex }, inlineContent: [] },
     };
   }
+  if (block.type === 'mermaid') {
+    const code = String(block.props?.code || '');
+    const caption = String(block.props?.caption || '');
+    return {
+      plainText: caption ? `${caption}\n${code}` : code,
+      mentions: [],
+      contentPayload: { props: { code, caption }, inlineContent: [] },
+    };
+  }
 
   const walkInline = (items: unknown) => {
     if (!Array.isArray(items)) return;

@@ -7,8 +7,15 @@ import {
   type EditorBlockLike,
 } from './treeDiff';
 
-// 严格从 @blocknote/core 实际注册的 defaultBlockSpecs 派生 + 我们自定义注册的 quote/math，彻底杜绝 Schema 漂移导致白屏/黑屏
-const SUPPORTED_EDITOR_TYPES = new Set<string>([...Object.keys(defaultBlockSpecs), 'quote', 'math']);
+// 严格从 @blocknote/core 实际注册的 defaultBlockSpecs 派生 + 我们自定义注册的 quote/callout/toggle/math/mermaid，彻底杜绝 Schema 漂移导致白屏/黑屏
+const SUPPORTED_EDITOR_TYPES = new Set<string>([
+  ...Object.keys(defaultBlockSpecs),
+  'quote',
+  'callout',
+  'toggle',
+  'math',
+  'mermaid',
+]);
 
 const ALLOWED_CODE_LANGUAGES = new Set<string>(
   (defaultBlockSpecs.codeBlock.config.propSchema.language.values as readonly string[] | undefined) ?? [
@@ -43,6 +50,16 @@ function sanitizeBlockProps(
     const rawLang = typeof props.language === 'string' ? props.language.trim().toLowerCase() : 'text';
     const mapped = CODE_LANG_ALIASES[rawLang] ?? rawLang;
     props.language = ALLOWED_CODE_LANGUAGES.has(mapped) ? mapped : 'text';
+  } else if (editorType === 'callout') {
+    const rawVariant = typeof props.variant === 'string' ? props.variant.trim().toLowerCase() : 'info';
+    props.variant = ['info', 'tip', 'warning', 'danger', 'note'].includes(rawVariant)
+      ? rawVariant
+      : 'info';
+  } else if (editorType === 'toggle') {
+    props.collapsed = Boolean(props.collapsed);
+  } else if (editorType === 'mermaid') {
+    props.code = typeof props.code === 'string' ? props.code : '';
+    props.caption = typeof props.caption === 'string' ? props.caption : '';
   }
   return props;
 }
