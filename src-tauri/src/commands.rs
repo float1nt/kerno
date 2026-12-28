@@ -3,17 +3,18 @@ use tauri::{ipc::InvokeBody, State};
 
 use crate::agent_runner::{
     append_markdown_draft, detect_agent_providers as detect_providers_impl,
-    probe_agent_provider as probe_provider_impl, spawn_agent_run, undo_agent_run_txs, AgentManager,
+    get_agent_api_keys_status as get_api_keys_impl, probe_agent_provider as probe_provider_impl,
+    save_agent_api_key as save_api_key_impl, spawn_agent_run, undo_agent_run_txs, AgentManager,
 };
 use crate::assets::{gc_assets as run_gc_assets, get_workspace_info as query_workspace_info, save_asset};
 use crate::db::AppState;
 use crate::markdown_io::{export_markdown_directory as run_export_md, import_markdown_files as run_import_md};
 use crate::models::{
-    AgentProbeResult, AgentProviderInfo, AgentRunRequest, ApplyOpsResult, BoardQueryResult,
-    BoardQuerySpec, CliInfo, DatabaseRowOption, GcAssetsResult, InsertDraftResult,
-    MarkdownExportResult, MarkdownImportAsset, MarkdownImportFile, MarkdownImportResult,
-    MutationOp, NavItem, PageBundle, SearchHit, TrashItem, UndoAgentRunResult, UploadAssetResult,
-    ViewQueryResult, ViewQuerySpec, WorkspaceInfo,
+    AgentApiKeyStatus, AgentProbeResult, AgentProviderInfo, AgentRunRequest, ApplyOpsResult,
+    BoardQueryResult, BoardQuerySpec, CliInfo, DatabaseRowOption, GcAssetsResult,
+    InsertDraftResult, MarkdownExportResult, MarkdownImportAsset, MarkdownImportFile,
+    MarkdownImportResult, MutationOp, NavItem, PageBundle, SearchHit, TrashItem,
+    UndoAgentRunResult, UploadAssetResult, ViewQueryResult, ViewQuerySpec, WorkspaceInfo,
 };
 use crate::mutation_engine::{apply_ops as exec_apply_ops, undo_tx as exec_undo_tx};
 use crate::query_compiler::{execute_board_view_query, execute_two_stage_view_query};
@@ -237,20 +238,50 @@ pub fn upload_asset(
 }
 
 #[tauri::command]
-pub async fn detect_agent_providers() -> Result<Vec<AgentProviderInfo>, String> {
-    tauri::async_runtime::spawn_blocking(detect_providers_impl)
+pub async fn detect_agent_providers(
+    state: State<'_, AppState>,
+) -> Result<Vec<AgentProviderInfo>, String> {
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || detect_providers_impl(&data_dir))
         .await
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub async fn probe_agent_provider(
+    state: State<'_, AppState>,
     provider: String,
     model: Option<String>,
 ) -> Result<AgentProbeResult, String> {
-    tauri::async_runtime::spawn_blocking(move || probe_provider_impl(&provider, model.as_deref()))
-        .await
-        .map_err(|e| e.to_string())
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        probe_provider_impl(&data_dir, &provider, model.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_agent_api_keys_status(
+    state: State<'_, AppState>,
+) -> Result<Vec<AgentApiKeyStatus>, String> {
+    Ok(get_api_keys_impl(&state.data_dir))
+}
+
+#[tauri::command]
+pub fn save_agent_api_key(
+    state: State<'_, AppState>,
+    provider: String,
+    api_key: Option<String>,
+    base_url: Option<String>,
+) -> Result<AgentApiKeyStatus, String> {
+    save_api_key_impl(
+        &state.data_dir,
+        &provider,
+        api_key.as_deref(),
+        base_url.as_deref(),
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

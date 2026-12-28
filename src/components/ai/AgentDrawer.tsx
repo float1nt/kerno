@@ -65,6 +65,7 @@ export function AgentDrawer() {
   const aiEnabled = useWorkspaceStore((s) => s.aiEnabled);
   const open = useWorkspaceStore((s) => s.aiDrawerOpen);
   const setOpen = useWorkspaceStore((s) => s.setAiDrawerOpen);
+  const settingsOpen = useWorkspaceStore((s) => s.settingsOpen);
   const setSettingsOpen = useWorkspaceStore((s) => s.setSettingsOpen);
   const activeId = useWorkspaceStore((s) => s.activeId);
   const activeType = useWorkspaceStore((s) => s.activeType);
@@ -135,10 +136,10 @@ export function AgentDrawer() {
   };
 
   useEffect(() => {
-    if (!open || !aiEnabled) return;
+    if (!open || !aiEnabled || settingsOpen) return;
     void loadProviders();
     window.setTimeout(() => textareaRef.current?.focus(), 40);
-  }, [open, aiEnabled]);
+  }, [open, aiEnabled, settingsOpen]);
 
   // 订阅 Rust 后端流式事件（含 session_id 捕获与 JSON 内嵌 error 识别）
   useEffect(() => {
@@ -471,8 +472,8 @@ export function AgentDrawer() {
           <button
             type="button"
             className="topbar-icon-btn"
-            title={locale === 'zh' ? '打开设置' : 'Settings'}
-            onClick={() => setSettingsOpen(true)}
+            title={locale === 'zh' ? '打开 AI 与 API Key 设置' : 'AI & API Key Settings'}
+            onClick={() => setSettingsOpen(true, 'ai')}
           >
             <Settings size={14} />
           </button>
@@ -695,6 +696,15 @@ export function AgentDrawer() {
               {resolvedStatus.detail ||
                 (locale === 'zh' ? '当前引擎尚未完成认证或不可用' : 'Selected CLI needs attention')}
             </span>
+            {resolvedProviderId !== 'agy' && resolvedProviderId !== 'custom' && (
+              <button
+                type="button"
+                className="agent-inline-switch-btn"
+                onClick={() => setSettingsOpen(true, 'ai')}
+              >
+                {locale === 'zh' ? '配 API Key' : 'Set Key'}
+              </button>
+            )}
             {readyFallback && (
               <button
                 type="button"
@@ -824,7 +834,7 @@ export function AgentDrawer() {
               onChangeEffort={setAiEffort}
               onProbe={handleProbe}
               onRescan={loadProviders}
-              onOpenSettings={() => setSettingsOpen(true)}
+              onOpenSettings={() => setSettingsOpen(true, 'ai')}
             />
 
             <div className="agent-composer-right">

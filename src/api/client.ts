@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
+  AgentApiKeyStatus,
   AgentProbeResult,
   AgentProviderInfo,
   AgentRunRequest,
@@ -201,6 +202,26 @@ export const apiClient = {
       return invoke<AgentProbeResult>('probe_agent_provider', {
         provider,
         model: model ?? null,
+      });
+    }
+    return Promise.reject(new Error('仅在桌面原生版可用'));
+  },
+
+  getAgentApiKeysStatus(): Promise<AgentApiKeyStatus[]> {
+    if (isTauriRuntime()) return invoke<AgentApiKeyStatus[]>('get_agent_api_keys_status');
+    return Promise.resolve([]);
+  },
+
+  saveAgentApiKey(
+    provider: string,
+    apiKey: string | null,
+    baseUrl?: string | null,
+  ): Promise<AgentApiKeyStatus> {
+    if (isTauriRuntime()) {
+      return invoke<AgentApiKeyStatus>('save_agent_api_key', {
+        provider,
+        apiKey,
+        baseUrl: baseUrl ?? null,
       });
     }
     return Promise.reject(new Error('仅在桌面原生版可用'));

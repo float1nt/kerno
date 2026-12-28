@@ -237,6 +237,8 @@ pub fn run() {
             commands::upload_asset,
             commands::detect_agent_providers,
             commands::probe_agent_provider,
+            commands::get_agent_api_keys_status,
+            commands::save_agent_api_key,
             commands::start_agent_run,
             commands::cancel_agent_run,
             commands::undo_agent_run,

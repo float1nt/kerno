@@ -86,6 +86,7 @@ interface WorkspaceState {
   searchOpen: boolean;
   trashOpen: boolean;
   settingsOpen: boolean;
+  settingsTab: 'appearance' | 'ai' | 'storage' | 'cli';
   theme: 'light' | 'dark';
   locale: Locale;
   fullWidth: boolean;
@@ -127,7 +128,8 @@ interface WorkspaceState {
   updateItemIcon: (id: string, nextIcon: string) => Promise<void>;
   setSearchOpen: (open: boolean) => void;
   setTrashOpen: (open: boolean) => void;
-  setSettingsOpen: (open: boolean) => void;
+  setSettingsOpen: (open: boolean, tab?: 'appearance' | 'ai' | 'storage' | 'cli') => void;
+  setSettingsTab: (tab: 'appearance' | 'ai' | 'storage' | 'cli') => void;
   toggleTheme: () => void;
   setLocale: (locale: Locale) => Promise<void>;
   toggleFullWidth: () => void;
@@ -171,6 +173,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   searchOpen: false,
   trashOpen: false,
   settingsOpen: false,
+  settingsTab: 'appearance',
   theme: loadPref<'light' | 'dark'>('kerno:theme', 'light'),
   locale: loadPref<Locale>('kerno:locale', 'zh'),
   fullWidth: loadPref<string>('kerno:fullWidth', '0') === '1',
@@ -721,8 +724,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({ trashOpen: open });
   },
 
-  setSettingsOpen(open) {
-    set({ settingsOpen: open });
+  setSettingsOpen(open, tab) {
+    set((s) => ({
+      settingsOpen: open,
+      settingsTab: tab ?? s.settingsTab,
+    }));
+  },
+
+  setSettingsTab(tab) {
+    set({ settingsTab: tab });
   },
 
   toggleTheme() {

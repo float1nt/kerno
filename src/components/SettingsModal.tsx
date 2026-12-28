@@ -3,12 +3,16 @@ import {
   Activity,
   Check,
   Copy,
+  Eye,
+  EyeOff,
   HardDrive,
+  KeyRound,
   Loader2,
   Maximize2,
   Minimize2,
   Moon,
   RefreshCw,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Sun,
@@ -16,7 +20,12 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { AgentProviderInfo, CliInfo, WorkspaceInfo } from '../../shared/types';
+import type {
+  AgentApiKeyStatus,
+  AgentProviderInfo,
+  CliInfo,
+  WorkspaceInfo,
+} from '../../shared/types';
 import { apiClient } from '../api/client';
 import { useI18n } from '../i18n';
 import { formatShortcut } from '../utils/platform';
@@ -39,6 +48,8 @@ function formatBytes(bytes: number): string {
 export function SettingsModal() {
   const open = useWorkspaceStore((s) => s.settingsOpen);
   const setOpen = useWorkspaceStore((s) => s.setSettingsOpen);
+  const activeTab = useWorkspaceStore((s) => s.settingsTab);
+  const setActiveTab = useWorkspaceStore((s) => s.setSettingsTab);
   const theme = useWorkspaceStore((s) => s.theme);
   const toggleTheme = useWorkspaceStore((s) => s.toggleTheme);
   const setLocale = useWorkspaceStore((s) => s.setLocale);
@@ -55,24 +66,33 @@ export function SettingsModal() {
   const showToast = useWorkspaceStore((s) => s.showToast);
   const { locale, t } = useI18n();
 
-  const [activeTab, setActiveTab] = useState<SettingsTab>('appearance');
   const [info, setInfo] = useState<WorkspaceInfo | null>(null);
   const [cliInfo, setCliInfo] = useState<CliInfo | null>(null);
   const [agentProviders, setAgentProviders] = useState<AgentProviderInfo[]>([]);
+  const [apiKeyStatuses, setApiKeyStatuses] = useState<Record<string, AgentApiKeyStatus>>({});
+  const [editingKeyProvider, setEditingKeyProvider] = useState<string | null>(null);
+  const [apiKeyDraft, setApiKeyDraft] = useState('');
+  const [baseUrlDraft, setBaseUrlDraft] = useState('');
+  const [showKeyPlain, setShowKeyPlain] = useState(false);
+  const [savingKeyId, setSavingKeyId] = useState<string | null>(null);
   const [probingId, setProbingId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [cleaning, setCleaning] = useState(false);
 
   const loadInfo = async () => {
     try {
-      const [wsInfo, cInfo, providers] = await Promise.all([
+      const [wsInfo, cInfo, providers, keyStatuses] = await Promise.all([
         apiClient.getWorkspaceInfo(),
         apiClient.getCliInfo(),
         apiClient.detectAgentProviders(),
+        apiClient.getAgentApiKeysStatus(),
       ]);
       setInfo(wsInfo);
       setCliInfo(cInfo);
       setAgentProviders(providers);
+      const map: Record<string, AgentApiKeyStatus> = {};
+      for (const k of keyStatuses) map[k.provider] = k;
+      setApiKeyStatuses(map);
     } catch (err) {
       console.error(err);
     }
@@ -106,6 +126,72 @@ export function SettingsModal() {
   }, [open, setOpen]);
 
   if (!open) return null;
+
+  const openKeyEditor = (providerId: string) => {
+    if (editingKeyProvider === providerId) {
+      setEditingKeyProvider(null);
+      return;
+    }
+    const existing = apiKeyStatuses[providerId];
+    setEditingKeyProvider(providerId);
+    setApiKeyDraft('');
+    setBaseUrlDraft(existing?.base_url ?? '');
+    setShowKeyPlain(false);
+  };
+
+  const handleSaveApiKey = async (p: AgentProviderInfo, runProbeAfter: boolean) => {
+    const trimmedKey = apiKeyDraft.trim();
+    const existing = apiKeyStatuses[p.id];
+    if (!trimmedKey && !existing?.configured) {
+      showToast(locale === 'zh' ? '请先粘贴 API Key' : 'Please enter an API key');
+      return;
+    }
+    setSavingKeyId(p.id);
+    try {
+      const updated = await apiClient.saveAgentApiKey(
+        p.id,
+        trimmedKey ? trimmedKey : null,
+        baseUrlDraft.trim() || null,
+      );
+      setApiKeyStatuses((prev) => ({ ...prev, [p.id]: updated }));
+      setEditingKeyProvider(null);
+      setApiKeyDraft('');
+      await loadInfo();
+      showToast(
+        locale === 'zh'
+          ? `已安全保存 ${shortProviderName(p.id, p.name)} API Key`
+          : `Saved ${shortProviderName(p.id, p.name)} API key`,
+      );
+      if (runProbeAfter && p.installed) {
+        await probeProvider(p);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingKeyId(null);
+    }
+  };
+
+  const handleClearApiKey = async (p: AgentProviderInfo) => {
+    setSavingKeyId(p.id);
+    try {
+      const updated = await apiClient.saveAgentApiKey(p.id, '', null);
+      setApiKeyStatuses((prev) => ({ ...prev, [p.id]: updated }));
+      setEditingKeyProvider(null);
+      setApiKeyDraft('');
+      setBaseUrlDraft('');
+      await loadInfo();
+      showToast(
+        locale === 'zh'
+          ? `已清除 ${shortProviderName(p.id, p.name)} 在 Kerno 中保存的 API Key`
+          : `Cleared saved API key for ${shortProviderName(p.id, p.name)}`,
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingKeyId(null);
+    }
+  };
 
   const probeProvider = async (p: AgentProviderInfo) => {
     if (probingId) return;
@@ -422,6 +508,8 @@ export function SettingsModal() {
                       .map((p) => {
                         const status = getProviderVisualStatus(p, aiProbeResults[p.id], locale);
                         const proto = protocolBadgeLabel(p.protocol);
+                        const keyMeta = apiKeyStatuses[p.id];
+                        const isEditingKey = editingKeyProvider === p.id;
                         return (
                           <div key={p.id} className="agent-provider-status-card">
                             <div className="agent-provider-status-row">
@@ -431,21 +519,48 @@ export function SettingsModal() {
                               <span className={`agent-state-text is-${status.tone}`}>
                                 {status.label}
                               </span>
-                              {p.installed && (
-                                <button
-                                  type="button"
-                                  className="agent-probe-btn"
-                                  disabled={Boolean(probingId)}
-                                  onClick={() => void probeProvider(p)}
-                                >
-                                  {probingId === p.id ? (
-                                    <Loader2 size={11} className="spin" />
-                                  ) : (
-                                    <Activity size={11} />
-                                  )}
-                                  <span>{locale === 'zh' ? '实测' : 'Test'}</span>
-                                </button>
-                              )}
+                              <div className="agent-provider-row-actions">
+                                {keyMeta && (
+                                  <button
+                                    type="button"
+                                    className={`agent-probe-btn ${
+                                      keyMeta.configured ? 'has-key' : ''
+                                    } ${isEditingKey ? 'active' : ''}`}
+                                    title={
+                                      keyMeta.configured && keyMeta.masked_key
+                                        ? `${keyMeta.env_var}: ${keyMeta.masked_key}`
+                                        : locale === 'zh'
+                                          ? `配置 ${keyMeta.env_var}`
+                                          : `Configure ${keyMeta.env_var}`
+                                    }
+                                    onClick={() => openKeyEditor(p.id)}
+                                  >
+                                    <KeyRound size={11} />
+                                    <span>
+                                      {keyMeta.configured
+                                        ? locale === 'zh'
+                                          ? '已配 Key'
+                                          : 'Key set'
+                                        : 'API Key'}
+                                    </span>
+                                  </button>
+                                )}
+                                {p.installed && (
+                                  <button
+                                    type="button"
+                                    className="agent-probe-btn"
+                                    disabled={Boolean(probingId)}
+                                    onClick={() => void probeProvider(p)}
+                                  >
+                                    {probingId === p.id ? (
+                                      <Loader2 size={11} className="spin" />
+                                    ) : (
+                                      <Activity size={11} />
+                                    )}
+                                    <span>{locale === 'zh' ? '实测' : 'Test'}</span>
+                                  </button>
+                                )}
+                              </div>
                             </div>
                             <div className="agent-provider-status-meta">
                               <span>
@@ -456,12 +571,131 @@ export function SettingsModal() {
                                       ? '未在 PATH 中检测到'
                                       : 'Not found in PATH')}
                               </span>
-                              {p.installed && p.default_model && (
-                                <code className="agent-provider-model-chip">
-                                  {p.default_model}
-                                </code>
-                              )}
+                              <div className="agent-provider-meta-right">
+                                {keyMeta?.configured && keyMeta.masked_key && (
+                                  <code className="agent-apikey-badge" title={keyMeta.env_var}>
+                                    {keyMeta.masked_key}
+                                  </code>
+                                )}
+                                {p.installed && p.default_model && (
+                                  <code className="agent-provider-model-chip">
+                                    {p.default_model}
+                                  </code>
+                                )}
+                              </div>
                             </div>
+
+                            {isEditingKey && keyMeta && (
+                              <div className="agent-apikey-panel">
+                                <div className="agent-apikey-field">
+                                  <label className="agent-apikey-label">
+                                    <span>{keyMeta.env_var}</span>
+                                    {keyMeta.configured && keyMeta.masked_key && (
+                                      <span className="agent-apikey-cur">
+                                        {locale === 'zh' ? '当前：' : 'Current: '}
+                                        {keyMeta.masked_key}
+                                      </span>
+                                    )}
+                                  </label>
+                                  <div className="agent-apikey-input-wrap">
+                                    <input
+                                      type={showKeyPlain ? 'text' : 'password'}
+                                      className="agent-apikey-input"
+                                      autoComplete="off"
+                                      spellCheck={false}
+                                      placeholder={
+                                        keyMeta.configured
+                                          ? locale === 'zh'
+                                            ? '输入新 Key 替换（留空则仅更新 Base URL）'
+                                            : 'Enter new key to replace'
+                                          : `sk-... (${keyMeta.env_var})`
+                                      }
+                                      value={apiKeyDraft}
+                                      onChange={(e) => setApiKeyDraft(e.target.value)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          e.preventDefault();
+                                          void handleSaveApiKey(p, true);
+                                        }
+                                      }}
+                                    />
+                                    <button
+                                      type="button"
+                                      className="agent-apikey-eye"
+                                      title={showKeyPlain ? '隐藏' : '显示'}
+                                      onClick={() => setShowKeyPlain((v) => !v)}
+                                    >
+                                      {showKeyPlain ? <EyeOff size={13} /> : <Eye size={13} />}
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {keyMeta.base_url_env_var && (
+                                  <div className="agent-apikey-field">
+                                    <label className="agent-apikey-label">
+                                      <span>
+                                        {keyMeta.base_url_env_var}{' '}
+                                        {locale === 'zh' ? '（可选，留空用官方地址）' : '(optional)'}
+                                      </span>
+                                    </label>
+                                    <input
+                                      type="text"
+                                      className="agent-apikey-input standalone"
+                                      spellCheck={false}
+                                      placeholder={
+                                        p.id === 'dsh'
+                                          ? 'https://api.deepseek.com'
+                                          : 'https://...'
+                                      }
+                                      value={baseUrlDraft}
+                                      onChange={(e) => setBaseUrlDraft(e.target.value)}
+                                    />
+                                  </div>
+                                )}
+
+                                <div className="agent-apikey-footer">
+                                  <span className="agent-apikey-security-note">
+                                    <ShieldCheck size={12} />
+                                    <span>
+                                      {p.id === 'dsh'
+                                        ? locale === 'zh'
+                                          ? '仅存本机 0600 私有文件并同步 ~/.dsh/.env'
+                                          : 'Stored locally (0600) & synced to ~/.dsh/.env'
+                                        : locale === 'zh'
+                                          ? '仅存本机 0600 私有文件，不上传云端'
+                                          : 'Stored locally (0600), never uploaded'}
+                                    </span>
+                                  </span>
+                                  <div className="agent-apikey-actions">
+                                    {keyMeta.source === 'kerno' && (
+                                      <button
+                                        type="button"
+                                        className="ghost-btn danger-text-btn"
+                                        disabled={savingKeyId === p.id}
+                                        onClick={() => void handleClearApiKey(p)}
+                                      >
+                                        {locale === 'zh' ? '清除' : 'Clear'}
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      className="agent-apikey-save-btn"
+                                      disabled={savingKeyId === p.id}
+                                      onClick={() => void handleSaveApiKey(p, true)}
+                                    >
+                                      {savingKeyId === p.id ? (
+                                        <Loader2 size={12} className="spin" />
+                                      ) : (
+                                        <Check size={12} />
+                                      )}
+                                      <span>
+                                        {locale === 'zh' ? '保存并实测' : 'Save & Test'}
+                                      </span>
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            )}
                           </div>
                         );
                       })}

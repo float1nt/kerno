@@ -415,6 +415,16 @@ export interface AgentProbeResult {
   detail: string;
 }
 
+export interface AgentApiKeyStatus {
+  provider: string;
+  env_var: string;
+  base_url_env_var: string | null;
+  configured: boolean;
+  masked_key: string | null;
+  base_url: string | null;
+  source: 'kerno' | 'env' | 'dotenv' | 'none';
+}
+
 export interface AgentRunRequest {
   run_id?: string;
   provider: string;

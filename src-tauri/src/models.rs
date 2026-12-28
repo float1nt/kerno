@@ -476,6 +476,17 @@ pub struct AgentProbeResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentApiKeyStatus {
+    pub provider: String,
+    pub env_var: String,
+    pub base_url_env_var: Option<String>,
+    pub configured: bool,
+    pub masked_key: Option<String>,
+    pub base_url: Option<String>,
+    pub source: String, // "kerno" | "env" | "dotenv" | "none"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentRunRequest {
     pub run_id: Option<String>,
     pub provider: String,
