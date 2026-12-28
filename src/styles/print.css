@@ -1,0 +1,57 @@
+/* ==================== Clean Print-Grade PDF Export (@media print) ==================== */
+@media print {
+  @page {
+    margin: 16mm 14mm;
+  }
+  html,
+  body,
+  #root,
+  .app-shell,
+  .main-pane,
+  .workspace-content,
+  .workspace-split-shell,
+  .workspace-pane,
+  .workspace-pane-body,
+  .page-layout-with-toc,
+  .page-scroll {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #1f2328 !important;
+  }
+  .sidebar,
+  .topbar,
+  .workspace-tabs-bar,
+  .split-pane-header,
+  .split-resizer,
+  .workspace-pane[data-pane-focused='false'],
+  .agent-drawer,
+  .page-toc-rail,
+  .find-in-page-bar,
+  .parent-db-banner,
+  .page-meta-bar,
+  .kerno-mermaid-toolbar,
+  .kerno-mermaid-editor,
+  .kerno-toggle-add-child,
+  .toast-banner {
+    display: none !important;
+  }
+  .page-container {
+    max-width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+  .kerno-callout-block,
+  .kerno-mermaid-block,
+  .kerno-math-block,
+  pre,
+  blockquote {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  pre {
+    white-space: pre-wrap !important;
+    word-break: break-word !important;
+  }
+}
