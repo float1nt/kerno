@@ -141,6 +141,25 @@ export function shortProviderName(id: string, fallback: string): string {
   }
 }
 
+export function getProviderMonogram(id: string): string {
+  switch (id) {
+    case 'agy':
+      return 'AG';
+    case 'codex':
+      return 'CX';
+    case 'dsh':
+      return 'DS';
+    case 'claude':
+      return 'CL';
+    case 'gemini':
+      return 'GM';
+    case 'opencode':
+      return 'OC';
+    default:
+      return 'AI';
+  }
+}
+
 export function protocolBadgeLabel(protocol: AgentProviderInfo['protocol']): string | null {
   if (protocol === 'acp') return 'ACP';
   if (protocol === 'native_jsonl') return 'JSONL';
@@ -231,11 +250,11 @@ export function ModelSelectorPopover({
     const el = triggerRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const width = Math.min(344, window.innerWidth - 20);
-    const left = Math.max(10, Math.min(rect.left, window.innerWidth - width - 10));
+    const width = Math.min(364, window.innerWidth - 24);
+    const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
     const spaceAbove = rect.top;
     const spaceBelow = window.innerHeight - rect.bottom;
-    if (spaceAbove >= 280 || spaceAbove >= spaceBelow) {
+    if (spaceAbove >= 300 || spaceAbove >= spaceBelow) {
       setCoords({ left, bottom: window.innerHeight - rect.top + 8, width });
     } else {
       setCoords({ left, top: rect.bottom + 8, width });
@@ -435,11 +454,14 @@ export function ModelSelectorPopover({
                     <div key={p.id} className="agent-model-group">
                       <div className="agent-model-group-head">
                         <div className="agent-model-group-title">
-                          <span className={`agent-status-dot is-${status.tone}`} />
+                          <span className={`agent-mini-badge brand-${p.id}`}>
+                            {getProviderMonogram(p.id)}
+                          </span>
                           <span className="agent-model-group-name">{p.name}</span>
                           {proto && <span className="agent-proto-pill">{proto}</span>}
-                          <span className={`agent-state-text is-${status.tone}`}>
-                            {status.label}
+                          <span className={`agent-status-chip is-${status.tone}`}>
+                            <span className={`agent-status-dot is-${status.tone}`} />
+                            <span>{status.label}</span>
                           </span>
                         </div>
                         {p.installed && p.id !== 'custom' && (
@@ -554,7 +576,7 @@ export function ModelSelectorPopover({
             <div className="agent-model-pop-foot">
               <span className="agent-model-pop-hint">
                 {locale === 'zh'
-                  ? '基于 ACP / 原生 JSONL 调度本机 CLI'
+                  ? '基于 ACP / 原生 JSONL 调度本机引擎'
                   : 'Dispatches local CLIs via ACP / JSONL'}
               </span>
               <button
@@ -566,7 +588,7 @@ export function ModelSelectorPopover({
                 }}
               >
                 <Settings size={12} />
-                <span>{locale === 'zh' ? '设置' : 'Settings'}</span>
+                <span>{locale === 'zh' ? '引擎与 Key' : 'Keys & Settings'}</span>
               </button>
             </div>
           </div>,

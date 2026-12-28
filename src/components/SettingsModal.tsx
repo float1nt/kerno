@@ -32,6 +32,7 @@ import { formatShortcut } from '../utils/platform';
 import { ICON_SIZE } from '../styles/tokens';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import {
+  getProviderMonogram,
   getProviderVisualStatus,
   protocolBadgeLabel,
   shortProviderName,
@@ -245,6 +246,11 @@ export function SettingsModal() {
   };
 
   const quickCliSample = 'kerno tree && kerno search "看板" --json';
+  const listedProviders = agentProviders.filter((p) => p.id !== 'custom');
+  const readyProviderCount = listedProviders.filter((p) => {
+    const st = getProviderVisualStatus(p, aiProbeResults[p.id], locale);
+    return st.tone === 'verified' || st.tone === 'ready';
+  }).length;
 
   return (
     <div className="modal-backdrop settings-backdrop" onClick={() => setOpen(false)}>
@@ -263,8 +269,11 @@ export function SettingsModal() {
                   className={`settings-rail-item ${isActive ? 'active' : ''}`}
                   onClick={() => setActiveTab(tab.id)}
                 >
-                  <Icon size={ICON_SIZE.sm} />
+                  <Icon size={ICON_SIZE.sm} className="settings-rail-ic" />
                   <span>{tab.label}</span>
+                  {tab.id === 'ai' && aiEnabled && (
+                    <span className="settings-rail-pill">Alpha</span>
+                  )}
                 </button>
               );
             })}
@@ -279,13 +288,13 @@ export function SettingsModal() {
         {/* 右侧内容工作区 */}
         <section className="settings-content">
           <header className="settings-content-header">
-            <div>
+            <div className="settings-header-copy">
               <h2>{tabMeta[activeTab].title}</h2>
               <p>{tabMeta[activeTab].sub}</p>
             </div>
             <button
               type="button"
-              className="search-close"
+              className="settings-close-btn"
               aria-label="Close"
               onClick={() => setOpen(false)}
             >
@@ -296,91 +305,100 @@ export function SettingsModal() {
           <div className="settings-content-body">
             {activeTab === 'appearance' && (
               <>
-                <div className="settings-group-card">
-                  <div className="settings-item-row">
-                    <div className="settings-item-info">
-                      <strong>{t.settingsLanguage}</strong>
-                      <span>{t.settingsLanguageSub}</span>
-                    </div>
-                    <div className="lang-segmented" role="group" aria-label={t.settingsLanguage}>
-                      <button
-                        type="button"
-                        className={`lang-seg-btn ${locale === 'zh' ? 'active' : ''}`}
-                        onClick={() => void setLocale('zh')}
-                      >
-                        {t.langZh}
-                      </button>
-                      <button
-                        type="button"
-                        className={`lang-seg-btn ${locale === 'en' ? 'active' : ''}`}
-                        onClick={() => void setLocale('en')}
-                      >
-                        {t.langEn}
-                      </button>
-                    </div>
+                <div className="settings-section">
+                  <div className="settings-section-head">
+                    <span className="settings-sub-label">
+                      {locale === 'zh' ? '界面与阅读' : 'Interface & Reading'}
+                    </span>
                   </div>
+                  <div className="settings-group-card">
+                    <div className="settings-item-row">
+                      <div className="settings-item-info">
+                        <strong>{t.settingsLanguage}</strong>
+                        <span>{t.settingsLanguageSub}</span>
+                      </div>
+                      <div className="lang-segmented" role="group" aria-label={t.settingsLanguage}>
+                        <button
+                          type="button"
+                          className={`lang-seg-btn ${locale === 'zh' ? 'active' : ''}`}
+                          onClick={() => void setLocale('zh')}
+                        >
+                          {t.langZh}
+                        </button>
+                        <button
+                          type="button"
+                          className={`lang-seg-btn ${locale === 'en' ? 'active' : ''}`}
+                          onClick={() => void setLocale('en')}
+                        >
+                          {t.langEn}
+                        </button>
+                      </div>
+                    </div>
 
-                  <div className="settings-item-row">
-                    <div className="settings-item-info">
-                      <strong>{t.settingsTheme}</strong>
-                      <span>{t.settingsThemeSub}</span>
+                    <div className="settings-item-row">
+                      <div className="settings-item-info">
+                        <strong>{t.settingsTheme}</strong>
+                        <span>{t.settingsThemeSub}</span>
+                      </div>
+                      <div className="lang-segmented" role="group" aria-label={t.settingsTheme}>
+                        <button
+                          type="button"
+                          className={`lang-seg-btn ${theme === 'light' ? 'active' : ''}`}
+                          onClick={() => {
+                            if (theme !== 'light') toggleTheme();
+                          }}
+                        >
+                          <Sun size={ICON_SIZE.xs} />
+                          <span>{t.settingsThemeLight}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`lang-seg-btn ${theme === 'dark' ? 'active' : ''}`}
+                          onClick={() => {
+                            if (theme !== 'dark') toggleTheme();
+                          }}
+                        >
+                          <Moon size={ICON_SIZE.xs} />
+                          <span>{t.settingsThemeDark}</span>
+                        </button>
+                      </div>
                     </div>
-                    <div className="lang-segmented" role="group" aria-label={t.settingsTheme}>
-                      <button
-                        type="button"
-                        className={`lang-seg-btn ${theme === 'light' ? 'active' : ''}`}
-                        onClick={() => {
-                          if (theme !== 'light') toggleTheme();
-                        }}
-                      >
-                        <Sun size={ICON_SIZE.xs} />
-                        <span>{t.settingsThemeLight}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className={`lang-seg-btn ${theme === 'dark' ? 'active' : ''}`}
-                        onClick={() => {
-                          if (theme !== 'dark') toggleTheme();
-                        }}
-                      >
-                        <Moon size={ICON_SIZE.xs} />
-                        <span>{t.settingsThemeDark}</span>
-                      </button>
-                    </div>
-                  </div>
 
-                  <div className="settings-item-row">
-                    <div className="settings-item-info">
-                      <strong>{t.settingsWidth}</strong>
-                      <span>{t.settingsWidthSub}</span>
-                    </div>
-                    <div className="lang-segmented" role="group" aria-label={t.settingsWidth}>
-                      <button
-                        type="button"
-                        className={`lang-seg-btn ${!fullWidth ? 'active' : ''}`}
-                        onClick={() => {
-                          if (fullWidth) toggleFullWidth();
-                        }}
-                      >
-                        <Minimize2 size={ICON_SIZE.xs} />
-                        <span>{t.settingsWidthStd}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className={`lang-seg-btn ${fullWidth ? 'active' : ''}`}
-                        onClick={() => {
-                          if (!fullWidth) toggleFullWidth();
-                        }}
-                      >
-                        <Maximize2 size={ICON_SIZE.xs} />
-                        <span>{t.settingsWidthFull}</span>
-                      </button>
+                    <div className="settings-item-row">
+                      <div className="settings-item-info">
+                        <strong>{t.settingsWidth}</strong>
+                        <span>{t.settingsWidthSub}</span>
+                      </div>
+                      <div className="lang-segmented" role="group" aria-label={t.settingsWidth}>
+                        <button
+                          type="button"
+                          className={`lang-seg-btn ${!fullWidth ? 'active' : ''}`}
+                          onClick={() => {
+                            if (fullWidth) toggleFullWidth();
+                          }}
+                        >
+                          <Minimize2 size={ICON_SIZE.xs} />
+                          <span>{t.settingsWidthStd}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`lang-seg-btn ${fullWidth ? 'active' : ''}`}
+                          onClick={() => {
+                            if (!fullWidth) toggleFullWidth();
+                          }}
+                        >
+                          <Maximize2 size={ICON_SIZE.xs} />
+                          <span>{t.settingsWidthFull}</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </div>
 
-                <div className="settings-sub-block">
-                  <div className="settings-sub-label">{t.settingsShortcutsTitle}</div>
+                <div className="settings-section">
+                  <div className="settings-section-head">
+                    <span className="settings-sub-label">{t.settingsShortcutsTitle}</span>
+                  </div>
                   <div className="settings-shortcuts-grid">
                     <div className="shortcut-chip">
                       <span>{t.globalSearch.replace('...', '')}</span>
@@ -389,6 +407,14 @@ export function SettingsModal() {
                     <div className="shortcut-chip">
                       <span>{t.editorSave.split(' ')[0]}</span>
                       <kbd className="kbd-key">{formatShortcut('S')}</kbd>
+                    </div>
+                    <div className="shortcut-chip">
+                      <span>{locale === 'zh' ? '折叠 / 展开侧边栏' : 'Toggle Sidebar'}</span>
+                      <kbd className="kbd-key">{formatShortcut('\\')}</kbd>
+                    </div>
+                    <div className="shortcut-chip">
+                      <span>{locale === 'zh' ? '打开 / 收起 AI 协作' : 'Toggle AI Panel'}</span>
+                      <kbd className="kbd-key">{formatShortcut('J')}</kbd>
                     </div>
                     <div className="shortcut-chip">
                       <span>
@@ -415,163 +441,152 @@ export function SettingsModal() {
 
             {activeTab === 'ai' && (
               <>
-                <div className="settings-group-card">
-                  <div className="settings-item-row">
-                    <div className="settings-item-info">
-                      <strong>{locale === 'zh' ? '版本模式' : 'Edition Mode'}</strong>
-                      <span>
-                        {locale === 'zh'
-                          ? `关闭后隐藏全部 AI 入口，恢复轻量纯享界面（快捷键 ${formatShortcut('J')}）`
-                          : `Disable to hide AI entry points and run in Lite mode (${formatShortcut('J')})`}
-                      </span>
-                    </div>
-                    <div className="lang-segmented">
-                      <button
-                        type="button"
-                        className={`lang-seg-btn ${aiEnabled ? 'active' : ''}`}
-                        onClick={() => setAiEnabled(true)}
-                      >
-                        <Sparkles size={ICON_SIZE.xs} />
-                        <span>{locale === 'zh' ? 'AI 协作版' : 'AI Edition'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className={`lang-seg-btn ${!aiEnabled ? 'active' : ''}`}
-                        onClick={() => setAiEnabled(false)}
-                      >
-                        <span>{locale === 'zh' ? '轻量纯享' : 'Lite Mode'}</span>
-                      </button>
-                    </div>
+                <div className="settings-section">
+                  <div className="settings-section-head">
+                    <span className="settings-sub-label">
+                      {locale === 'zh' ? '协作偏好' : 'Preferences'}
+                    </span>
                   </div>
+                  <div className="settings-group-card">
+                    <div className="settings-item-row">
+                      <div className="settings-item-info">
+                        <strong>{locale === 'zh' ? '版本模式' : 'Edition Mode'}</strong>
+                        <span>
+                          {locale === 'zh'
+                            ? `切回轻量纯享将隐藏所有 AI 入口，保留纯本地笔记体验（${formatShortcut('J')}）`
+                            : `Hide all AI entry points to run in pure Lite mode (${formatShortcut('J')})`}
+                        </span>
+                      </div>
+                      <div className="lang-segmented">
+                        <button
+                          type="button"
+                          className={`lang-seg-btn ${aiEnabled ? 'active' : ''}`}
+                          onClick={() => setAiEnabled(true)}
+                        >
+                          <Sparkles size={ICON_SIZE.xs} />
+                          <span>{locale === 'zh' ? 'AI 协作版' : 'AI Edition'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`lang-seg-btn ${!aiEnabled ? 'active' : ''}`}
+                          onClick={() => setAiEnabled(false)}
+                        >
+                          <span>{locale === 'zh' ? '轻量纯享' : 'Lite Mode'}</span>
+                        </button>
+                      </div>
+                    </div>
 
-                  <div className="settings-item-row">
-                    <div className="settings-item-info">
-                      <strong>{locale === 'zh' ? '默认执行模式' : 'Default Mode'}</strong>
-                      <span>
-                        {locale === 'zh'
-                          ? '自动改库会记录 op_log 水位并支持一键整次撤销'
-                          : 'Auto Edit tracks op_log watermark for 1-click undo'}
-                      </span>
+                    <div className="settings-item-row">
+                      <div className="settings-item-info">
+                        <strong>{locale === 'zh' ? '默认执行模式' : 'Default Mode'}</strong>
+                        <span>
+                          {locale === 'zh'
+                            ? '自动改库自动记录事务水位，完成后支持一键整次撤销'
+                            : 'Auto Edit tracks op_log watermark for 1-click atomic undo'}
+                        </span>
+                      </div>
+                      <div className="lang-segmented">
+                        <button
+                          type="button"
+                          className={`lang-seg-btn ${aiMode === 'edit' ? 'active' : ''}`}
+                          onClick={() => setAiMode('edit')}
+                        >
+                          {locale === 'zh' ? '自动改库' : 'Auto Edit'}
+                        </button>
+                        <button
+                          type="button"
+                          className={`lang-seg-btn ${aiMode === 'readonly' ? 'active' : ''}`}
+                          onClick={() => setAiMode('readonly')}
+                        >
+                          {locale === 'zh' ? '仅建议' : 'Read-Only'}
+                        </button>
+                      </div>
                     </div>
-                    <div className="lang-segmented">
-                      <button
-                        type="button"
-                        className={`lang-seg-btn ${aiMode === 'edit' ? 'active' : ''}`}
-                        onClick={() => setAiMode('edit')}
-                      >
-                        {locale === 'zh' ? '自动改库' : 'Auto Edit'}
-                      </button>
-                      <button
-                        type="button"
-                        className={`lang-seg-btn ${aiMode === 'readonly' ? 'active' : ''}`}
-                        onClick={() => setAiMode('readonly')}
-                      >
-                        {locale === 'zh' ? '仅建议' : 'Read-Only'}
-                      </button>
-                    </div>
-                  </div>
 
-                  <div className="settings-item-row">
-                    <div className="settings-item-info">
-                      <strong>{locale === 'zh' ? '自定义 CLI 命令（可选）' : 'Custom CLI Command'}</strong>
-                      <span>
-                        {locale === 'zh'
-                          ? '在 AI 面板选择「自定义 CLI」时调用，stdin 传入指令并注入 KERNO_DATA_DIR'
-                          : 'Used when Custom CLI is selected; receives prompt on stdin'}
-                      </span>
+                    <div className="settings-item-row is-stacked">
+                      <div className="settings-item-info">
+                        <strong>
+                          {locale === 'zh' ? '自定义 CLI 命令（可选）' : 'Custom CLI Command'}
+                        </strong>
+                        <span>
+                          {locale === 'zh'
+                            ? '当面板选择「自定义 CLI」时调用；stdin 传入指令并自动注入 KERNO_DATA_DIR'
+                            : 'Invoked when Custom CLI is selected; receives prompt on stdin with KERNO_DATA_DIR'}
+                        </span>
+                      </div>
+                      <input
+                        type="text"
+                        className="settings-text-input full-width"
+                        spellCheck={false}
+                        placeholder="my-agent --stdin"
+                        value={aiCustomCommand}
+                        onChange={(e) => setAiCustomCommand(e.target.value)}
+                      />
                     </div>
-                    <input
-                      type="text"
-                      className="settings-text-input"
-                      placeholder="my-agent --stdin"
-                      value={aiCustomCommand}
-                      onChange={(e) => setAiCustomCommand(e.target.value)}
-                    />
                   </div>
                 </div>
 
-                <div className="settings-sub-block">
-                  <div className="settings-sub-head">
-                    <div className="settings-sub-label">
-                      {locale === 'zh'
-                        ? '本机外部 AI CLI（支持在 AI 面板左下角直接切换引擎与模型）'
-                        : 'Detected Local AI CLIs (switch model directly inside the AI panel)'}
+                <div className="settings-section">
+                  <div className="settings-section-head">
+                    <div className="settings-section-title-group">
+                      <span className="settings-sub-label">
+                        {locale === 'zh' ? '本机 AI 引擎与凭据' : 'Local AI Engines & Credentials'}
+                      </span>
+                      {listedProviders.length > 0 && (
+                        <span className="settings-count-pill">
+                          {locale === 'zh'
+                            ? `已就绪 ${readyProviderCount}/${listedProviders.length}`
+                            : `${readyProviderCount}/${listedProviders.length} ready`}
+                        </span>
+                      )}
                     </div>
-                    <button type="button" className="ghost-btn" onClick={() => void loadInfo()}>
+                    <button
+                      type="button"
+                      className="settings-inline-action"
+                      onClick={() => void loadInfo()}
+                    >
                       <RefreshCw size={12} />
                       <span>{locale === 'zh' ? '重新扫描' : 'Rescan'}</span>
                     </button>
                   </div>
-                  <div className="agent-provider-status-list">
-                    {agentProviders
-                      .filter((p) => p.id !== 'custom')
-                      .map((p) => {
-                        const status = getProviderVisualStatus(p, aiProbeResults[p.id], locale);
-                        const proto = protocolBadgeLabel(p.protocol);
-                        const keyMeta = apiKeyStatuses[p.id];
-                        const isEditingKey = editingKeyProvider === p.id;
-                        return (
-                          <div key={p.id} className="agent-provider-status-card">
-                            <div className="agent-provider-status-row">
-                              <span className={`agent-status-dot is-${status.tone}`} />
-                              <strong>{p.name}</strong>
-                              {proto && <span className="agent-proto-pill">{proto}</span>}
-                              <span className={`agent-state-text is-${status.tone}`}>
-                                {status.label}
-                              </span>
-                              <div className="agent-provider-row-actions">
-                                {keyMeta && (
-                                  <button
-                                    type="button"
-                                    className={`agent-probe-btn ${
-                                      keyMeta.configured ? 'has-key' : ''
-                                    } ${isEditingKey ? 'active' : ''}`}
-                                    title={
-                                      keyMeta.configured && keyMeta.masked_key
-                                        ? `${keyMeta.env_var}: ${keyMeta.masked_key}`
-                                        : locale === 'zh'
-                                          ? `配置 ${keyMeta.env_var}`
-                                          : `Configure ${keyMeta.env_var}`
-                                    }
-                                    onClick={() => openKeyEditor(p.id)}
-                                  >
-                                    <KeyRound size={11} />
-                                    <span>
-                                      {keyMeta.configured
-                                        ? locale === 'zh'
-                                          ? '已配 Key'
-                                          : 'Key set'
-                                        : 'API Key'}
-                                    </span>
-                                  </button>
-                                )}
-                                {p.installed && (
-                                  <button
-                                    type="button"
-                                    className="agent-probe-btn"
-                                    disabled={Boolean(probingId)}
-                                    onClick={() => void probeProvider(p)}
-                                  >
-                                    {probingId === p.id ? (
-                                      <Loader2 size={11} className="spin" />
-                                    ) : (
-                                      <Activity size={11} />
-                                    )}
-                                    <span>{locale === 'zh' ? '实测' : 'Test'}</span>
-                                  </button>
-                                )}
+
+                  <div className="settings-group-card agent-provider-group">
+                    {listedProviders.map((p) => {
+                      const status = getProviderVisualStatus(p, aiProbeResults[p.id], locale);
+                      const proto = protocolBadgeLabel(p.protocol);
+                      const keyMeta = apiKeyStatuses[p.id];
+                      const isEditingKey = editingKeyProvider === p.id;
+                      const secondaryText =
+                        status.detail ||
+                        (p.installed
+                          ? (p.binary_path ?? '')
+                          : locale === 'zh'
+                            ? '未在 PATH 中检测到该命令行工具'
+                            : 'Not found in PATH');
+
+                      return (
+                        <div
+                          key={p.id}
+                          className={`agent-provider-item ${isEditingKey ? 'is-expanded' : ''}`}
+                        >
+                          <div className="agent-provider-main-row">
+                            <span className={`agent-brand-badge brand-${p.id}`}>
+                              {getProviderMonogram(p.id)}
+                            </span>
+
+                            <div className="agent-provider-copy">
+                              <div className="agent-provider-head">
+                                <strong className="agent-provider-name">{p.name}</strong>
+                                {proto && <span className="agent-proto-pill">{proto}</span>}
+                                <span className={`agent-status-chip is-${status.tone}`}>
+                                  <span className={`agent-status-dot is-${status.tone}`} />
+                                  <span>{status.label}</span>
+                                </span>
                               </div>
-                            </div>
-                            <div className="agent-provider-status-meta">
-                              <span>
-                                {status.detail ||
-                                  (p.installed
-                                    ? p.binary_path
-                                    : locale === 'zh'
-                                      ? '未在 PATH 中检测到'
-                                      : 'Not found in PATH')}
-                              </span>
-                              <div className="agent-provider-meta-right">
+                              <div className="agent-provider-sub">
+                                <span className="agent-provider-detail" title={secondaryText}>
+                                  {secondaryText}
+                                </span>
                                 {keyMeta?.configured && keyMeta.masked_key && (
                                   <code className="agent-apikey-badge" title={keyMeta.env_var}>
                                     {keyMeta.masked_key}
@@ -585,16 +600,62 @@ export function SettingsModal() {
                               </div>
                             </div>
 
-                            {isEditingKey && keyMeta && (
-                              <div className="agent-apikey-panel">
+                            <div className="agent-provider-row-actions">
+                              {keyMeta && (
+                                <button
+                                  type="button"
+                                  className={`agent-action-btn ${
+                                    keyMeta.configured ? 'has-key' : ''
+                                  } ${isEditingKey ? 'active' : ''}`}
+                                  title={
+                                    keyMeta.configured && keyMeta.masked_key
+                                      ? `${keyMeta.env_var}: ${keyMeta.masked_key}`
+                                      : locale === 'zh'
+                                        ? `配置 ${keyMeta.env_var}`
+                                        : `Configure ${keyMeta.env_var}`
+                                  }
+                                  onClick={() => openKeyEditor(p.id)}
+                                >
+                                  <KeyRound size={12} />
+                                  <span>
+                                    {keyMeta.configured
+                                      ? locale === 'zh'
+                                        ? '已配 Key'
+                                        : 'Key set'
+                                      : 'API Key'}
+                                  </span>
+                                </button>
+                              )}
+                              {p.installed && (
+                                <button
+                                  type="button"
+                                  className="agent-action-btn"
+                                  disabled={Boolean(probingId)}
+                                  onClick={() => void probeProvider(p)}
+                                >
+                                  {probingId === p.id ? (
+                                    <Loader2 size={12} className="spin" />
+                                  ) : (
+                                    <Activity size={12} />
+                                  )}
+                                  <span>{locale === 'zh' ? '实测' : 'Test'}</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {isEditingKey && keyMeta && (
+                            <div className="agent-apikey-tray">
+                              <div
+                                className={`agent-apikey-grid ${
+                                  keyMeta.base_url_env_var ? 'two-col' : ''
+                                }`}
+                              >
                                 <div className="agent-apikey-field">
                                   <label className="agent-apikey-label">
                                     <span>{keyMeta.env_var}</span>
                                     {keyMeta.configured && keyMeta.masked_key && (
-                                      <span className="agent-apikey-cur">
-                                        {locale === 'zh' ? '当前：' : 'Current: '}
-                                        {keyMeta.masked_key}
-                                      </span>
+                                      <span className="agent-apikey-cur">{keyMeta.masked_key}</span>
                                     )}
                                   </label>
                                   <div className="agent-apikey-input-wrap">
@@ -606,9 +667,9 @@ export function SettingsModal() {
                                       placeholder={
                                         keyMeta.configured
                                           ? locale === 'zh'
-                                            ? '输入新 Key 替换（留空则仅更新 Base URL）'
+                                            ? '输入新 Key 替换（留空则保留现有）'
                                             : 'Enter new key to replace'
-                                          : `sk-... (${keyMeta.env_var})`
+                                          : 'sk-...'
                                       }
                                       value={apiKeyDraft}
                                       onChange={(e) => setApiKeyDraft(e.target.value)}
@@ -633,9 +694,9 @@ export function SettingsModal() {
                                 {keyMeta.base_url_env_var && (
                                   <div className="agent-apikey-field">
                                     <label className="agent-apikey-label">
-                                      <span>
-                                        {keyMeta.base_url_env_var}{' '}
-                                        {locale === 'zh' ? '（可选，留空用官方地址）' : '(optional)'}
+                                      <span>{keyMeta.base_url_env_var}</span>
+                                      <span className="agent-apikey-cur">
+                                        {locale === 'zh' ? '可选' : 'Optional'}
                                       </span>
                                     </label>
                                     <input
@@ -652,53 +713,62 @@ export function SettingsModal() {
                                     />
                                   </div>
                                 )}
+                              </div>
 
-                                <div className="agent-apikey-footer">
-                                  <span className="agent-apikey-security-note">
-                                    <ShieldCheck size={12} />
-                                    <span>
-                                      {p.id === 'dsh'
-                                        ? locale === 'zh'
-                                          ? '仅存本机 0600 私有文件并同步 ~/.dsh/.env'
-                                          : 'Stored locally (0600) & synced to ~/.dsh/.env'
-                                        : locale === 'zh'
-                                          ? '仅存本机 0600 私有文件，不上传云端'
-                                          : 'Stored locally (0600), never uploaded'}
-                                    </span>
+                              <div className="agent-apikey-footer">
+                                <span className="agent-apikey-security-note">
+                                  <ShieldCheck size={13} />
+                                  <span>
+                                    {p.id === 'dsh'
+                                      ? locale === 'zh'
+                                        ? '仅存本机 0600 私有文件并同步 ~/.dsh/.env'
+                                        : 'Stored locally (0600) & synced to ~/.dsh/.env'
+                                      : locale === 'zh'
+                                        ? '仅存本机 0600 私有文件，不上传任何服务器'
+                                        : 'Stored locally (0600), never uploaded'}
                                   </span>
-                                  <div className="agent-apikey-actions">
-                                    {keyMeta.source === 'kerno' && (
-                                      <button
-                                        type="button"
-                                        className="ghost-btn danger-text-btn"
-                                        disabled={savingKeyId === p.id}
-                                        onClick={() => void handleClearApiKey(p)}
-                                      >
-                                        {locale === 'zh' ? '清除' : 'Clear'}
-                                      </button>
-                                    )}
+                                </span>
+                                <div className="agent-apikey-actions">
+                                  {keyMeta.source === 'kerno' && (
                                     <button
                                       type="button"
-                                      className="agent-apikey-save-btn"
+                                      className="settings-inline-action danger"
                                       disabled={savingKeyId === p.id}
-                                      onClick={() => void handleSaveApiKey(p, true)}
+                                      onClick={() => void handleClearApiKey(p)}
                                     >
-                                      {savingKeyId === p.id ? (
-                                        <Loader2 size={12} className="spin" />
-                                      ) : (
-                                        <Check size={12} />
-                                      )}
-                                      <span>
-                                        {locale === 'zh' ? '保存并实测' : 'Save & Test'}
-                                      </span>
+                                      {locale === 'zh' ? '清除' : 'Clear'}
                                     </button>
-                                  </div>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="settings-inline-action"
+                                    disabled={savingKeyId === p.id}
+                                    onClick={() => setEditingKeyProvider(null)}
+                                  >
+                                    {locale === 'zh' ? '取消' : 'Cancel'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="agent-apikey-save-btn"
+                                    disabled={savingKeyId === p.id}
+                                    onClick={() => void handleSaveApiKey(p, true)}
+                                  >
+                                    {savingKeyId === p.id ? (
+                                      <Loader2 size={12} className="spin" />
+                                    ) : (
+                                      <Check size={12} />
+                                    )}
+                                    <span>
+                                      {locale === 'zh' ? '保存并实测' : 'Save & Test'}
+                                    </span>
+                                  </button>
                                 </div>
                               </div>
-                            )}
-                          </div>
-                        );
-                      })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               </>
@@ -725,43 +795,52 @@ export function SettingsModal() {
                       </div>
                     </div>
 
-                    <div className="settings-group-card">
-                      <div className="settings-meta-row">
-                        <span>{t.settingsRuntimeLabel}</span>
-                        <strong className="settings-runtime-pill">
-                          <span className="settings-status-dot" />
-                          {info.runtime === 'tauri' ? t.settingsRuntimeTauri : t.settingsRuntimeWeb}
-                        </strong>
-                      </div>
-                      <div className="settings-meta-row">
-                        <span>{t.settingsDeviceLabel}</span>
-                        <code className="settings-mono-val">{info.device_id}</code>
-                      </div>
-                      <div className="settings-meta-row">
-                        <span>{t.settingsDbPathLabel}</span>
-                        <div className="settings-path-wrap">
-                          <code className="settings-mono-val path-ellipsis" title={info.db_path}>
-                            {info.db_path}
-                          </code>
-                          <button
-                            type="button"
-                            className="ghost-btn icon-btn square"
-                            title={t.toastCopied}
-                            onClick={() => void copyText('dbPath', info.db_path)}
-                          >
-                            {copiedKey === 'dbPath' ? (
-                              <Check size={ICON_SIZE.xs} />
-                            ) : (
-                              <Copy size={ICON_SIZE.xs} />
-                            )}
-                          </button>
-                        </div>
-                      </div>
-                      <div className="settings-meta-row">
-                        <span>{t.settingsAssetsLabel}</span>
-                        <span className="settings-mono-val">
-                          {t.settingsAssetsVal(info.asset_count, formatBytes(info.asset_bytes))}
+                    <div className="settings-section">
+                      <div className="settings-section-head">
+                        <span className="settings-sub-label">
+                          {locale === 'zh' ? '本地数据库信息' : 'Local Database'}
                         </span>
+                      </div>
+                      <div className="settings-group-card">
+                        <div className="settings-meta-row">
+                          <span>{t.settingsRuntimeLabel}</span>
+                          <strong className="settings-runtime-pill">
+                            <span className="settings-status-dot" />
+                            {info.runtime === 'tauri'
+                              ? t.settingsRuntimeTauri
+                              : t.settingsRuntimeWeb}
+                          </strong>
+                        </div>
+                        <div className="settings-meta-row">
+                          <span>{t.settingsDeviceLabel}</span>
+                          <code className="settings-mono-val">{info.device_id}</code>
+                        </div>
+                        <div className="settings-meta-row">
+                          <span>{t.settingsDbPathLabel}</span>
+                          <div className="settings-path-wrap">
+                            <code className="settings-mono-val path-ellipsis" title={info.db_path}>
+                              {info.db_path}
+                            </code>
+                            <button
+                              type="button"
+                              className="ghost-btn icon-btn square"
+                              title={t.toastCopied}
+                              onClick={() => void copyText('dbPath', info.db_path)}
+                            >
+                              {copiedKey === 'dbPath' ? (
+                                <Check size={ICON_SIZE.xs} />
+                              ) : (
+                                <Copy size={ICON_SIZE.xs} />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                        <div className="settings-meta-row">
+                          <span>{t.settingsAssetsLabel}</span>
+                          <span className="settings-mono-val">
+                            {t.settingsAssetsVal(info.asset_count, formatBytes(info.asset_bytes))}
+                          </span>
+                        </div>
                       </div>
                     </div>
                   </>
@@ -769,8 +848,10 @@ export function SettingsModal() {
                   <div className="schema-hint">{t.settingsLoadingInfo}</div>
                 )}
 
-                <div className="settings-sub-block">
-                  <div className="settings-sub-label">{t.settingsGcTitle}</div>
+                <div className="settings-section">
+                  <div className="settings-section-head">
+                    <span className="settings-sub-label">{t.settingsGcTitle}</span>
+                  </div>
                   <div className="settings-gc-card">
                     <p>{t.settingsGcHint}</p>
                     <div className="gc-actions">
@@ -804,27 +885,34 @@ export function SettingsModal() {
                 </div>
 
                 {cliInfo ? (
-                  <div className="settings-terminal-card">
-                    <div className="settings-terminal-head">
-                      <span>Shell</span>
-                      <button
-                        type="button"
-                        className="ghost-btn"
-                        onClick={() => void copyText('install', cliInfo.install_cmd)}
-                      >
-                        {copiedKey === 'install' ? (
-                          <Check size={ICON_SIZE.xs} />
-                        ) : (
-                          <Copy size={ICON_SIZE.xs} />
-                        )}
-                        <span>
-                          {copiedKey === 'install' ? t.settingsCopied : t.settingsCopyInstall}
-                        </span>
-                      </button>
+                  <div className="settings-section">
+                    <div className="settings-section-head">
+                      <span className="settings-sub-label">
+                        {locale === 'zh' ? '安装全局 CLI' : 'Install Global CLI'}
+                      </span>
                     </div>
-                    <pre className="settings-terminal-code">
-                      <code>{cliInfo.install_cmd}</code>
-                    </pre>
+                    <div className="settings-terminal-card">
+                      <div className="settings-terminal-head">
+                        <span>Shell</span>
+                        <button
+                          type="button"
+                          className="settings-inline-action"
+                          onClick={() => void copyText('install', cliInfo.install_cmd)}
+                        >
+                          {copiedKey === 'install' ? (
+                            <Check size={ICON_SIZE.xs} />
+                          ) : (
+                            <Copy size={ICON_SIZE.xs} />
+                          )}
+                          <span>
+                            {copiedKey === 'install' ? t.settingsCopied : t.settingsCopyInstall}
+                          </span>
+                        </button>
+                      </div>
+                      <pre className="settings-terminal-code">
+                        <code>{cliInfo.install_cmd}</code>
+                      </pre>
+                    </div>
                   </div>
                 ) : (
                   <div className="schema-hint">{t.settingsLoadingInfo}</div>
@@ -836,14 +924,16 @@ export function SettingsModal() {
                   </p>
                 )}
 
-                <div className="settings-sub-block">
-                  <div className="settings-sub-label">{t.settingsCliExamplesTitle}</div>
+                <div className="settings-section">
+                  <div className="settings-section-head">
+                    <span className="settings-sub-label">{t.settingsCliExamplesTitle}</span>
+                  </div>
                   <div className="settings-terminal-card">
                     <div className="settings-terminal-head">
                       <span>Quick Start</span>
                       <button
                         type="button"
-                        className="ghost-btn"
+                        className="settings-inline-action"
                         onClick={() => void copyText('quick', quickCliSample)}
                       >
                         {copiedKey === 'quick' ? (
