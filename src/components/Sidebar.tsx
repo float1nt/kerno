@@ -292,7 +292,71 @@ export function Sidebar() {
   return (
     <aside className="sidebar">
       <div className="sidebar-brand">
-        <img src="/kerno-icon.svg" alt="Kerno" className="brand-dot" />
+        <svg
+          className="brand-dot"
+          viewBox="88 88 848 848"
+          width="30"
+          height="30"
+          role="img"
+          aria-label="Kerno"
+        >
+          <defs>
+            <linearGradient id="kerno-brand-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor="#FDFCFA" />
+              <stop offset="55%" stopColor="#F2EFE9" />
+              <stop offset="100%" stopColor="#E3DFD6" />
+            </linearGradient>
+            <linearGradient id="kerno-brand-ink" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor="#2E3036" />
+              <stop offset="100%" stopColor="#131418" />
+            </linearGradient>
+            <linearGradient id="kerno-brand-coral" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor="#FF784E" />
+              <stop offset="55%" stopColor="#F04E30" />
+              <stop offset="100%" stopColor="#C8331B" />
+            </linearGradient>
+          </defs>
+          <rect x="88" y="88" width="848" height="848" rx="192" fill="url(#kerno-brand-bg)" />
+          <g transform="translate(0, 14)" opacity="0.11" fill="#1C1917">
+            <rect x="292" y="252" width="124" height="520" rx="34" />
+            <path d="M 454 476 L 636 270 C 653 250 683 248 703 265 L 728 287 C 748 304 750 334 733 354 L 548 564 C 531 584 501 586 481 569 L 456 547 C 436 530 437 496 454 476 Z" />
+          </g>
+          <rect x="292" y="252" width="124" height="520" rx="34" fill="url(#kerno-brand-ink)" />
+          <path
+            d="M 454 476 L 636 270 C 653 250 683 248 703 265 L 728 287 C 748 304 750 334 733 354 L 548 564 C 531 584 501 586 481 569 L 456 547 C 436 530 437 496 454 476 Z"
+            fill="url(#kerno-brand-ink)"
+          />
+          <rect
+            x="526"
+            y="544"
+            width="212"
+            height="212"
+            rx="48"
+            transform="translate(0, 14) rotate(14 632 650)"
+            fill="#EA580C"
+            opacity="0.18"
+          />
+          <rect
+            x="526"
+            y="544"
+            width="212"
+            height="212"
+            rx="48"
+            transform="rotate(14 632 650)"
+            fill="url(#kerno-brand-coral)"
+          />
+          <rect
+            x="90"
+            y="90"
+            width="844"
+            height="844"
+            rx="190"
+            fill="none"
+            stroke="#000000"
+            strokeOpacity="0.08"
+            strokeWidth="8"
+          />
+        </svg>
         <div>
           <div className="brand-name">Kerno</div>
           <div className="brand-sub">{t.brandSub}</div>

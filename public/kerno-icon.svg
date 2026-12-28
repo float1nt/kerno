@@ -15,25 +15,23 @@
       <stop offset="55%" stop-color="#F04E30"/>
       <stop offset="100%" stop-color="#C8331B"/>
     </linearGradient>
-    <filter id="blkShD" x="-25%" y="-25%" width="150%" height="150%">
-      <feDropShadow dx="0" dy="22" stdDeviation="18" flood-color="#1C1917" flood-opacity="0.24"/>
-    </filter>
-    <filter id="coralShD" x="-30%" y="-30%" width="160%" height="160%">
-      <feDropShadow dx="0" dy="18" stdDeviation="18" flood-color="#EA580C" flood-opacity="0.38"/>
-    </filter>
   </defs>
   <g clip-path="url(#sqD)">
     <rect x="88" y="88" width="848" height="848" fill="url(#bgD)"/>
-    <g fill="#A8A29E" fill-opacity="0.22">
-      <circle cx="200" cy="200" r="4"/><circle cx="824" cy="200" r="4"/>
-      <circle cx="200" cy="824" r="4"/><circle cx="824" cy="824" r="4"/>
+    <!-- 纯矢量微偏移投影（避免 WebKit 对 SVG feDropShadow 滤镜做 1x 低清光栅化） -->
+    <g transform="translate(0, 14)" opacity="0.11" fill="#1C1917">
+      <rect x="292" y="252" width="124" height="520" rx="34"/>
+      <path d="M 454 476 L 636 270 C 653 250 683 248 703 265 L 728 287 C 748 304 750 334 733 354 L 548 564 C 531 584 501 586 481 569 L 456 547 C 436 530 437 496 454 476 Z"/>
     </g>
-    <g filter="url(#blkShD)">
+    <g>
       <rect x="292" y="252" width="124" height="520" rx="34" fill="url(#inkD)"/>
       <rect x="294" y="254" width="120" height="516" rx="32" fill="none" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="2"/>
       <path d="M 454 476 L 636 270 C 653 250 683 248 703 265 L 728 287 C 748 304 750 334 733 354 L 548 564 C 531 584 501 586 481 569 L 456 547 C 436 530 437 496 454 476 Z" fill="url(#inkD)"/>
     </g>
-    <g filter="url(#coralShD)">
+    <g transform="translate(0, 14)" opacity="0.18" fill="#EA580C">
+      <rect x="526" y="544" width="212" height="212" rx="48" transform="rotate(14 632 650)"/>
+    </g>
+    <g>
       <rect x="526" y="544" width="212" height="212" rx="48" transform="rotate(14 632 650)" fill="url(#coralD)"/>
       <rect x="529" y="547" width="206" height="206" rx="45" transform="rotate(14 632 650)" fill="none" stroke="#FED7AA" stroke-opacity="0.65" stroke-width="3"/>
     </g>
