@@ -243,6 +243,10 @@ pub fn run() {
             commands::cancel_agent_run,
             commands::undo_agent_run,
             commands::insert_agent_draft,
+            commands::list_agent_threads,
+            commands::load_agent_thread,
+            commands::save_agent_thread_snapshot,
+            commands::delete_agent_thread,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Kerno Tauri application");

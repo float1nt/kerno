@@ -13,13 +13,20 @@ import type { SaveStatus } from '../editor/syncController';
 import { getMessages, type Locale } from '../i18n';
 
 export type DropPlacement = 'before' | 'inside' | 'after';
+export type PaneId = 'primary' | 'secondary';
 
 export interface HistoryEntry {
   id: string;
   type: 'page' | 'database';
 }
 
+export interface WorkspaceTab {
+  id: string;
+  type: 'page' | 'database';
+}
+
 const MAX_HISTORY = 100;
+const MAX_TABS = 24;
 
 function appendHistory(stack: HistoryEntry[], entry: HistoryEntry): HistoryEntry[] {
   if (stack.length > 0 && stack[stack.length - 1].id === entry.id) {
@@ -27,6 +34,32 @@ function appendHistory(stack: HistoryEntry[], entry: HistoryEntry): HistoryEntry
   }
   const next = [...stack, entry];
   return next.length > MAX_HISTORY ? next.slice(next.length - MAX_HISTORY) : next;
+}
+
+function upsertTabList(tabs: WorkspaceTab[], entry: WorkspaceTab): WorkspaceTab[] {
+  const existing = tabs.find((t) => t.id === entry.id);
+  if (existing) {
+    return existing.type === entry.type
+      ? tabs
+      : tabs.map((t) => (t.id === entry.id ? entry : t));
+  }
+  const next = [...tabs, entry];
+  return next.length > MAX_TABS ? next.slice(next.length - MAX_TABS) : next;
+}
+
+function persistJson(key: string, value: unknown): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {}
+}
+
+function loadJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 function collectSubtreeIds(navItems: NavItem[], rootId: string): Set<string> {
@@ -77,6 +110,16 @@ interface WorkspaceState {
   navItems: NavItem[];
   activeId: string | null;
   activeType: 'page' | 'database';
+  primaryId: string | null;
+  primaryType: 'page' | 'database';
+  splitId: string | null;
+  splitType: 'page' | 'database';
+  focusedPane: PaneId;
+  splitRatio: number;
+  tabs: WorkspaceTab[];
+  favoriteIds: string[];
+  findInPageOpen: boolean;
+  findInPageSeed: string;
   backStack: HistoryEntry[];
   forwardStack: HistoryEntry[];
   deletedIds: Set<string>;
@@ -106,7 +149,7 @@ interface WorkspaceState {
   saveStatus: SaveStatus;
   lastOpCount: number;
   toastMessage: string | null;
-  flushHandler: (() => Promise<void>) | null;
+  flushHandlers: Record<string, () => Promise<void>>;
   editorActions: EditorActionHandle | null;
   activeBreadcrumb: BreadcrumbOverride | null;
 
@@ -114,6 +157,21 @@ interface WorkspaceState {
   refreshNav: () => Promise<void>;
   refreshTrash: () => Promise<void>;
   selectItem: (id: string, type?: 'page' | 'database') => Promise<void>;
+  openTab: (
+    id: string,
+    type?: 'page' | 'database',
+    opts?: { targetPane?: PaneId; background?: boolean },
+  ) => Promise<void>;
+  closeTab: (id: string) => Promise<void>;
+  closeOtherTabs: (keepId: string) => void;
+  openInSplit: (id: string, type?: 'page' | 'database') => Promise<void>;
+  toggleSplitView: () => Promise<void>;
+  closeSplitView: () => Promise<void>;
+  swapSplitPanes: () => void;
+  setFocusedPane: (pane: PaneId) => void;
+  setSplitRatio: (ratio: number) => void;
+  toggleFavorite: (id: string) => void;
+  setFindInPageOpen: (open: boolean, seed?: string) => void;
   goBack: () => Promise<void>;
   goForward: () => Promise<void>;
   notifyContainersDeleted: (ids: string[]) => void;
@@ -151,7 +209,7 @@ interface WorkspaceState {
   setSaveStatus: (status: SaveStatus, opCount?: number) => void;
   bumpDbVersion: (dbId: string) => void;
   showToast: (msg: string) => void;
-  registerFlushHandler: (fn: (() => Promise<void>) | null) => void;
+  registerFlushHandler: (fn: (() => Promise<void>) | null, paneKey?: string) => void;
   registerEditorActions: (actions: EditorActionHandle | null) => void;
   setActiveBreadcrumb: (crumb: BreadcrumbOverride | null) => void;
   flushActiveEditor: () => Promise<void>;
@@ -164,6 +222,19 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   navItems: [],
   activeId: null,
   activeType: 'page',
+  primaryId: null,
+  primaryType: 'page',
+  splitId: null,
+  splitType: 'page',
+  focusedPane: 'primary',
+  splitRatio: (() => {
+    const raw = Number(loadPref<string>('kerno:splitRatio', '0.5'));
+    return Number.isFinite(raw) ? Math.min(0.72, Math.max(0.28, raw)) : 0.5;
+  })(),
+  tabs: loadJson<WorkspaceTab[]>('kerno:tabs', []),
+  favoriteIds: loadJson<string[]>('kerno:favoriteIds', []),
+  findInPageOpen: false,
+  findInPageSeed: '',
   backStack: [],
   forwardStack: [],
   deletedIds: new Set<string>(),
@@ -191,29 +262,45 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   aiEffort: loadPref<string>('kerno:aiEffort', ''),
   aiCustomCommand: loadPref<string>('kerno:aiCustomCommand', ''),
   aiSelectedText: '',
-  aiWorkingDirs: (() => {
-    try {
-      const raw = localStorage.getItem('kerno:aiWorkingDirs');
-      return raw ? (JSON.parse(raw) as Record<string, string>) : {};
-    } catch {
-      return {};
-    }
-  })(),
+  aiWorkingDirs: loadJson<Record<string, string>>('kerno:aiWorkingDirs', {}),
   aiProbeResults: {},
   saveStatus: 'saved',
   lastOpCount: 0,
   toastMessage: null,
-  flushHandler: null,
+  flushHandlers: {},
   editorActions: null,
   activeBreadcrumb: null,
 
   async init() {
     const navItems = await apiClient.getNavTree();
+    const navMap = new Map(navItems.map((n) => [n.id, n]));
     const first = navItems[0] ?? null;
+
+    const savedTabs = get().tabs.filter((t) => navMap.has(t.id));
+    const savedFavs = get().favoriteIds.filter((id) => navMap.has(id));
+    const lastActiveId = loadPref<string>('kerno:lastActiveId', '');
+    const initialItem =
+      (lastActiveId && navMap.get(lastActiveId)) ||
+      (savedTabs[0] && navMap.get(savedTabs[0].id)) ||
+      first;
+
+    const initialTabs = initialItem
+      ? upsertTabList(savedTabs, { id: initialItem.id, type: initialItem.type })
+      : savedTabs;
+
+    persistJson('kerno:tabs', initialTabs);
+    persistJson('kerno:favoriteIds', savedFavs);
+
     set({
       navItems,
-      activeId: first?.id ?? null,
-      activeType: first?.type ?? 'page',
+      tabs: initialTabs,
+      favoriteIds: savedFavs,
+      primaryId: initialItem?.id ?? null,
+      primaryType: initialItem?.type ?? 'page',
+      activeId: initialItem?.id ?? null,
+      activeType: initialItem?.type ?? 'page',
+      splitId: null,
+      focusedPane: 'primary',
     });
   },
 
@@ -228,23 +315,265 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   async selectItem(id, explicitType) {
-    if (get().activeId === id || get().deletedIds.has(id)) return;
-    const prevId = get().activeId;
-    const prevType = get().activeType;
-    await get().flushActiveEditor();
-    // 防止在正文刚删掉子页面块后 150ms 窗口内误点该子页面导致 Page not found
+    await get().openTab(id, explicitType);
+  },
+
+  async openTab(id, explicitType, opts) {
     if (get().deletedIds.has(id)) return;
-    const nav = get().navItems.find((n) => n.id === id);
+    const curState = get();
+    const targetPane: PaneId =
+      opts?.targetPane ?? (curState.splitId ? curState.focusedPane : 'primary');
+    const currentPaneId = targetPane === 'secondary' ? curState.splitId : curState.primaryId;
+    const currentPaneType = targetPane === 'secondary' ? curState.splitType : curState.primaryType;
+
+    const nav = curState.navItems.find((n) => n.id === id);
     const resolvedType = explicitType ?? nav?.type ?? 'page';
+
+    // 仅在后台新增标签（如中键/Cmd+点击），不切换当前焦点
+    if (opts?.background) {
+      set((s) => {
+        const nextTabs = upsertTabList(s.tabs, { id, type: resolvedType });
+        persistJson('kerno:tabs', nextTabs);
+        return { tabs: nextTabs };
+      });
+      return;
+    }
+
+    if (currentPaneId === id && curState.focusedPane === targetPane && curState.activeId === id) {
+      set((s) => {
+        const nextTabs = upsertTabList(s.tabs, { id, type: resolvedType });
+        persistJson('kerno:tabs', nextTabs);
+        return { tabs: nextTabs };
+      });
+      return;
+    }
+
+    await get().flushActiveEditor();
+    if (get().deletedIds.has(id)) return;
+
+    try {
+      localStorage.setItem('kerno:lastActiveId', id);
+    } catch {}
+
+    set((s) => {
+      const nextTabs = upsertTabList(s.tabs, { id, type: resolvedType });
+      persistJson('kerno:tabs', nextTabs);
+
+      const patch: Partial<WorkspaceState> = {
+        tabs: nextTabs,
+        activeId: id,
+        activeType: resolvedType,
+        focusedPane: targetPane,
+        saveStatus: 'saved',
+        backStack:
+          currentPaneId && currentPaneId !== id && !s.deletedIds.has(currentPaneId)
+            ? appendHistory(s.backStack, { id: currentPaneId, type: currentPaneType })
+            : s.backStack,
+        forwardStack: [],
+      };
+
+      if (targetPane === 'secondary') {
+        patch.splitId = id;
+        patch.splitType = resolvedType;
+      } else {
+        patch.primaryId = id;
+        patch.primaryType = resolvedType;
+      }
+
+      return patch;
+    });
+  },
+
+  async closeTab(id) {
+    const cur = get();
+    const idx = cur.tabs.findIndex((t) => t.id === id);
+    if (idx === -1) return;
+
+    await cur.flushActiveEditor();
+
+    set((s) => {
+      const nextTabs = s.tabs.filter((t) => t.id !== id);
+      persistJson('kerno:tabs', nextTabs);
+
+      const fallbackTab =
+        nextTabs[Math.min(idx, nextTabs.length - 1)] ??
+        (s.navItems[0] ? { id: s.navItems[0].id, type: s.navItems[0].type } : null);
+
+      let nextPrimaryId = s.primaryId;
+      let nextPrimaryType = s.primaryType;
+      let nextSplitId = s.splitId;
+      let nextSplitType = s.splitType;
+      let nextFocused = s.focusedPane;
+
+      if (nextSplitId === id) {
+        nextSplitId = null;
+        nextFocused = 'primary';
+      }
+
+      if (nextPrimaryId === id) {
+        if (nextSplitId) {
+          // 右侧分屏升格为主屏
+          nextPrimaryId = nextSplitId;
+          nextPrimaryType = nextSplitType;
+          nextSplitId = null;
+          nextFocused = 'primary';
+        } else {
+          nextPrimaryId = fallbackTab?.id ?? null;
+          nextPrimaryType = fallbackTab?.type ?? 'page';
+        }
+      }
+
+      const finalTabs =
+        nextTabs.length === 0 && nextPrimaryId
+          ? [{ id: nextPrimaryId, type: nextPrimaryType }]
+          : nextTabs;
+      persistJson('kerno:tabs', finalTabs);
+
+      const nextActiveId = nextFocused === 'secondary' && nextSplitId ? nextSplitId : nextPrimaryId;
+      const nextActiveType =
+        nextFocused === 'secondary' && nextSplitId ? nextSplitType : nextPrimaryType;
+
+      return {
+        tabs: finalTabs,
+        primaryId: nextPrimaryId,
+        primaryType: nextPrimaryType,
+        splitId: nextSplitId,
+        splitType: nextSplitType,
+        focusedPane: nextFocused,
+        activeId: nextActiveId,
+        activeType: nextActiveType,
+        saveStatus: 'saved',
+      };
+    });
+  },
+
+  closeOtherTabs(keepId) {
+    set((s) => {
+      const keep = s.tabs.find((t) => t.id === keepId);
+      if (!keep) return {};
+      const nextTabs = [keep];
+      persistJson('kerno:tabs', nextTabs);
+      return {
+        tabs: nextTabs,
+        primaryId: keep.id,
+        primaryType: keep.type,
+        splitId: null,
+        focusedPane: 'primary',
+        activeId: keep.id,
+        activeType: keep.type,
+      };
+    });
+  },
+
+  async openInSplit(id, explicitType) {
+    if (get().deletedIds.has(id)) return;
+    await get().flushActiveEditor();
+    const cur = get();
+    const nav = cur.navItems.find((n) => n.id === id);
+    const resolvedType = explicitType ?? nav?.type ?? 'page';
+
+    set((s) => {
+      const nextTabs = upsertTabList(s.tabs, { id, type: resolvedType });
+      persistJson('kerno:tabs', nextTabs);
+      return {
+        tabs: nextTabs,
+        splitId: id,
+        splitType: resolvedType,
+        focusedPane: 'secondary',
+        activeId: id,
+        activeType: resolvedType,
+        saveStatus: 'saved',
+      };
+    });
+  },
+
+  async toggleSplitView() {
+    const cur = get();
+    if (cur.splitId) {
+      await cur.closeSplitView();
+      return;
+    }
+    // 优先选一个与当前主屏不同的已开标签或导航项，否则并排对照当前项
+    const otherTab = cur.tabs.find((t) => t.id !== cur.primaryId);
+    const otherNav = cur.navItems.find((n) => n.id !== cur.primaryId);
+    const target = otherTab
+      ? { id: otherTab.id, type: otherTab.type }
+      : otherNav
+        ? { id: otherNav.id, type: otherNav.type }
+        : cur.primaryId
+          ? { id: cur.primaryId, type: cur.primaryType }
+          : null;
+    if (!target) return;
+    await cur.openInSplit(target.id, target.type);
+  },
+
+  async closeSplitView() {
+    if (!get().splitId) return;
+    await get().flushActiveEditor();
     set((s) => ({
-      activeId: id,
-      activeType: resolvedType,
-      saveStatus: 'saved',
-      backStack:
-        prevId && prevId !== id && !s.deletedIds.has(prevId)
-          ? appendHistory(s.backStack, { id: prevId, type: prevType })
-          : s.backStack,
-      forwardStack: [],
+      splitId: null,
+      focusedPane: 'primary',
+      activeId: s.primaryId,
+      activeType: s.primaryType,
+    }));
+  },
+
+  swapSplitPanes() {
+    set((s) => {
+      if (!s.splitId || !s.primaryId) return {};
+      const nextPrimaryId = s.splitId;
+      const nextPrimaryType = s.splitType;
+      const nextSplitId = s.primaryId;
+      const nextSplitType = s.primaryType;
+      const nextFocused: PaneId = s.focusedPane === 'primary' ? 'secondary' : 'primary';
+      return {
+        primaryId: nextPrimaryId,
+        primaryType: nextPrimaryType,
+        splitId: nextSplitId,
+        splitType: nextSplitType,
+        focusedPane: nextFocused,
+        activeId: nextFocused === 'primary' ? nextPrimaryId : nextSplitId,
+        activeType: nextFocused === 'primary' ? nextPrimaryType : nextSplitType,
+      };
+    });
+  },
+
+  setFocusedPane(pane) {
+    set((s) => {
+      if (pane === 'secondary' && !s.splitId) return {};
+      if (s.focusedPane === pane) return {};
+      const nextId = pane === 'secondary' ? s.splitId : s.primaryId;
+      const nextType = pane === 'secondary' ? s.splitType : s.primaryType;
+      return {
+        focusedPane: pane,
+        activeId: nextId,
+        activeType: nextType,
+        activeBreadcrumb: null,
+      };
+    });
+  },
+
+  setSplitRatio(ratio) {
+    const clamped = Math.min(0.72, Math.max(0.28, ratio));
+    try {
+      localStorage.setItem('kerno:splitRatio', String(clamped));
+    } catch {}
+    set({ splitRatio: clamped });
+  },
+
+  toggleFavorite(id) {
+    set((s) => {
+      const exists = s.favoriteIds.includes(id);
+      const next = exists ? s.favoriteIds.filter((x) => x !== id) : [id, ...s.favoriteIds];
+      persistJson('kerno:favoriteIds', next);
+      return { favoriteIds: next };
+    });
+  },
+
+  setFindInPageOpen(open, seed) {
+    set((s) => ({
+      findInPageOpen: open,
+      findInPageSeed: seed !== undefined ? seed : open ? s.findInPageSeed : '',
     }));
   },
 
@@ -269,16 +598,30 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
 
     const nav = cur.navItems.find((n) => n.id === target!.id);
-    set((s) => ({
-      activeId: target!.id,
-      activeType: nav?.type ?? target!.type,
-      saveStatus: 'saved',
-      backStack: stack,
-      forwardStack:
-        s.activeId && !s.deletedIds.has(s.activeId)
-          ? appendHistory(s.forwardStack, { id: s.activeId, type: s.activeType })
-          : s.forwardStack,
-    }));
+    const resolvedType = nav?.type ?? target!.type;
+    set((s) => {
+      const nextTabs = upsertTabList(s.tabs, { id: target!.id, type: resolvedType });
+      persistJson('kerno:tabs', nextTabs);
+      const patch: Partial<WorkspaceState> = {
+        tabs: nextTabs,
+        activeId: target!.id,
+        activeType: resolvedType,
+        saveStatus: 'saved',
+        backStack: stack,
+        forwardStack:
+          s.activeId && !s.deletedIds.has(s.activeId)
+            ? appendHistory(s.forwardStack, { id: s.activeId, type: s.activeType })
+            : s.forwardStack,
+      };
+      if (s.splitId && s.focusedPane === 'secondary') {
+        patch.splitId = target!.id;
+        patch.splitType = resolvedType;
+      } else {
+        patch.primaryId = target!.id;
+        patch.primaryType = resolvedType;
+      }
+      return patch;
+    });
   },
 
   async goForward() {
@@ -302,16 +645,30 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
 
     const nav = cur.navItems.find((n) => n.id === target!.id);
-    set((s) => ({
-      activeId: target!.id,
-      activeType: nav?.type ?? target!.type,
-      saveStatus: 'saved',
-      forwardStack: stack,
-      backStack:
-        s.activeId && !s.deletedIds.has(s.activeId)
-          ? appendHistory(s.backStack, { id: s.activeId, type: s.activeType })
-          : s.backStack,
-    }));
+    const resolvedType = nav?.type ?? target!.type;
+    set((s) => {
+      const nextTabs = upsertTabList(s.tabs, { id: target!.id, type: resolvedType });
+      persistJson('kerno:tabs', nextTabs);
+      const patch: Partial<WorkspaceState> = {
+        tabs: nextTabs,
+        activeId: target!.id,
+        activeType: resolvedType,
+        saveStatus: 'saved',
+        forwardStack: stack,
+        backStack:
+          s.activeId && !s.deletedIds.has(s.activeId)
+            ? appendHistory(s.backStack, { id: s.activeId, type: s.activeType })
+            : s.backStack,
+      };
+      if (s.splitId && s.focusedPane === 'secondary') {
+        patch.splitId = target!.id;
+        patch.splitType = resolvedType;
+      } else {
+        patch.primaryId = target!.id;
+        patch.primaryType = resolvedType;
+      }
+      return patch;
+    });
   },
 
   notifyContainersDeleted(ids) {
@@ -325,9 +682,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       }
       const nextDeleted = new Set(s.deletedIds);
       for (const id of removed) nextDeleted.add(id);
+      const nextTabs = s.tabs.filter((t) => !removed.has(t.id));
+      const nextFavs = s.favoriteIds.filter((id) => !removed.has(id));
+      persistJson('kerno:tabs', nextTabs);
+      persistJson('kerno:favoriteIds', nextFavs);
       return {
         deletedIds: nextDeleted,
         navItems: s.navItems.filter((n) => !removed.has(n.id)),
+        tabs: nextTabs,
+        favoriteIds: nextFavs,
+        splitId: s.splitId && removed.has(s.splitId) ? null : s.splitId,
         backStack: s.backStack.filter((h) => !removed.has(h.id)),
         forwardStack: s.forwardStack.filter((h) => !removed.has(h.id)),
       };
@@ -346,15 +710,26 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   async recoverFromMissingPage(missingId) {
     const nextDeleted = new Set(get().deletedIds);
     nextDeleted.add(missingId);
-    set((s) => ({
-      deletedIds: nextDeleted,
-      backStack: s.backStack.filter((h) => h.id !== missingId),
-      forwardStack: s.forwardStack.filter((h) => h.id !== missingId),
-    }));
+    set((s) => {
+      const nextTabs = s.tabs.filter((t) => t.id !== missingId);
+      const nextFavs = s.favoriteIds.filter((id) => id !== missingId);
+      persistJson('kerno:tabs', nextTabs);
+      persistJson('kerno:favoriteIds', nextFavs);
+      return {
+        deletedIds: nextDeleted,
+        tabs: nextTabs,
+        favoriteIds: nextFavs,
+        backStack: s.backStack.filter((h) => h.id !== missingId),
+        forwardStack: s.forwardStack.filter((h) => h.id !== missingId),
+      };
+    });
 
     await get().refreshNav();
     const cur = get();
-    if (cur.activeId !== missingId) return;
+    if (cur.splitId === missingId) {
+      set({ splitId: null, focusedPane: 'primary', activeId: cur.primaryId, activeType: cur.primaryType });
+    }
+    if (cur.primaryId !== missingId && cur.activeId !== missingId) return;
 
     const navMap = new Map(cur.navItems.map((n) => [n.id, n]));
     const remainingBack = [...cur.backStack];
@@ -371,9 +746,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       fallback = { id: cur.navItems[0].id, type: cur.navItems[0].type };
     }
 
+    const nextTabs = fallback ? upsertTabList(cur.tabs, fallback) : cur.tabs;
+    persistJson('kerno:tabs', nextTabs);
     set({
+      tabs: nextTabs,
+      primaryId: fallback?.id ?? null,
+      primaryType: fallback?.type ?? 'page',
       activeId: fallback?.id ?? null,
       activeType: fallback?.type ?? 'page',
+      focusedPane: 'primary',
       backStack: remainingBack,
       saveStatus: 'saved',
     });
@@ -382,8 +763,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   async createPage(parentId = null) {
-    const prevId = get().activeId;
-    const prevType = get().activeType;
     await get().flushActiveEditor();
     const t = getMessages(get().locale);
     const siblings = get()
@@ -408,22 +787,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     ]);
 
     await get().refreshNav();
-    set((s) => ({
-      activeId: id,
-      activeType: 'page',
-      saveStatus: 'saved',
-      backStack:
-        prevId && prevId !== id && !s.deletedIds.has(prevId)
-          ? appendHistory(s.backStack, { id: prevId, type: prevType })
-          : s.backStack,
-      forwardStack: [],
-    }));
+    await get().openTab(id, 'page');
     return id;
   },
 
   async createDatabase(parentId = null) {
-    const prevId = get().activeId;
-    const prevType = get().activeType;
     await get().flushActiveEditor();
     const t = getMessages(get().locale);
     const siblings = get()
@@ -500,22 +868,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     ]);
 
     await get().refreshNav();
-    set((s) => ({
-      activeId: dbId,
-      activeType: 'database',
-      saveStatus: 'saved',
-      backStack:
-        prevId && prevId !== dbId && !s.deletedIds.has(prevId)
-          ? appendHistory(s.backStack, { id: prevId, type: prevType })
-          : s.backStack,
-      forwardStack: [],
-    }));
+    await get().openTab(dbId, 'database');
     return dbId;
   },
 
-  /**
-   * 侧边栏拖拽重排与跨级移动（完整遵守审计 4 条安全边界规则）
-   */
   async moveNavItem(dragId, targetId, placement) {
     const navItems = get().navItems;
     const dragged = navItems.find((n) => n.id === dragId);
@@ -534,14 +890,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       const target = navItems.find((n) => n.id === targetId);
       if (!target) return;
       if (placement === 'inside') {
-        if (target.type === 'database') return; // 禁止拖入数据库
+        if (target.type === 'database') return;
         newParentId = target.id;
       } else {
         newParentId = target.nav_parent_id;
       }
     }
 
-    // 计算目标同级列表时，先剔除 dragId，杜绝 rank >= rank 碰撞
     const fullSiblings = navItems
       .filter((n) => n.nav_parent_id === newParentId)
       .sort((a, b) => (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0));
@@ -554,7 +909,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       insertIdx = placement === 'before' ? targetIdx : targetIdx + 1;
     }
 
-    // 若同父级且原地未动，直接零写入返回
     if (dragged.nav_parent_id === newParentId && dragged.parent_id === newParentId) {
       const oldIdx = fullSiblings.findIndex((n) => n.id === dragId);
       if (oldIdx === insertIdx) return;
@@ -567,7 +921,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const newPageId = newParentId === null ? dragId : newParentId;
     const oldPageId = dragged.page_id;
 
-    // 落盘前先 flush 当前编辑器，防止丢字
     await get().flushActiveEditor();
 
     await apiClient.applyOps([
@@ -582,9 +935,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
     await get().refreshNav();
 
-    // 若拖出或拖入当前正在编辑页面的 page_id 边界，强制重载编辑器以防旧 Baseline 回写
-    const activeId = get().activeId;
-    if (activeId && (oldPageId === activeId || newPageId === activeId)) {
+    const { primaryId, splitId } = get();
+    if (
+      (primaryId && (oldPageId === primaryId || newPageId === primaryId)) ||
+      (splitId && (oldPageId === splitId || newPageId === splitId))
+    ) {
       set((s) => ({ pageReloadKey: s.pageReloadKey + 1 }));
     }
   },
@@ -595,7 +950,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const subtreeIds = collectSubtreeIds(beforeNav, id);
     const parentId = target?.nav_parent_id ?? null;
 
-    // 仅在当前编辑页不属于待删除子树时才 flush，避免对即将删除的页面回写
     const initialActiveId = get().activeId;
     if (initialActiveId && !subtreeIds.has(initialActiveId)) {
       await get().flushActiveEditor();
@@ -604,8 +958,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set((s) => {
       const nextDeleted = new Set(s.deletedIds);
       for (const sid of subtreeIds) nextDeleted.add(sid);
+      const nextTabs = s.tabs.filter((t) => !subtreeIds.has(t.id));
+      const nextFavs = s.favoriteIds.filter((fid) => !subtreeIds.has(fid));
+      persistJson('kerno:tabs', nextTabs);
+      persistJson('kerno:favoriteIds', nextFavs);
       return {
         deletedIds: nextDeleted,
+        tabs: nextTabs,
+        favoriteIds: nextFavs,
+        splitId: s.splitId && subtreeIds.has(s.splitId) ? null : s.splitId,
         backStack: s.backStack.filter((h) => !subtreeIds.has(h.id)),
         forwardStack: s.forwardStack.filter((h) => !subtreeIds.has(h.id)),
       };
@@ -616,13 +977,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     await get().refreshTrash();
 
     const cur = get();
-    const activeId = cur.activeId;
-    if (activeId && subtreeIds.has(activeId)) {
+    const needsPrimaryFallback = !cur.primaryId || subtreeIds.has(cur.primaryId);
+    if (needsPrimaryFallback) {
       const navMap = new Map(cur.navItems.map((n) => [n.id, n]));
       let next: HistoryEntry | null = null;
       let nextBack = [...cur.backStack];
 
-      // 优先回到父页面（删除子页面后体验最自然），其次历史栈最近有效页，最后工作区首项
       if (parentId && navMap.has(parentId)) {
         const p = navMap.get(parentId)!;
         next = { id: p.id, type: p.type };
@@ -640,14 +1000,32 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         }
       }
 
+      const nextTabs = next ? upsertTabList(cur.tabs, next) : cur.tabs;
+      persistJson('kerno:tabs', nextTabs);
       set({
+        tabs: nextTabs,
+        primaryId: next?.id ?? null,
+        primaryType: next?.type ?? 'page',
         activeId: next?.id ?? null,
         activeType: next?.type ?? 'page',
+        focusedPane: 'primary',
         backStack: nextBack,
         saveStatus: 'saved',
       });
-    } else if (activeId && (target?.page_id === activeId || target?.nav_parent_id === activeId)) {
-      set((s) => ({ pageReloadKey: s.pageReloadKey + 1 }));
+    } else {
+      if (cur.activeId && subtreeIds.has(cur.activeId)) {
+        set({
+          activeId: cur.primaryId,
+          activeType: cur.primaryType,
+          focusedPane: 'primary',
+        });
+      }
+      if (
+        cur.primaryId &&
+        (target?.page_id === cur.primaryId || target?.nav_parent_id === cur.primaryId)
+      ) {
+        set((s) => ({ pageReloadKey: s.pageReloadKey + 1 }));
+      }
     }
   },
 
@@ -669,7 +1047,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   async updatePageMeta(id, title, icon) {
     set((state) => ({
-      navItems: state.navItems.map((n) => (n.id === id ? { ...n, title: title || '无标题', icon } : n)),
+      navItems: state.navItems.map((n) =>
+        n.id === id ? { ...n, title: title || '无标题', icon } : n,
+      ),
     }));
   },
 
@@ -745,7 +1125,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   async setLocale(nextLocale) {
     if (get().locale === nextLocale) return;
-    // 切换语言前先落盘当前编辑器草稿，避免 BlockNote 重载词典时丢失输入
     await get().flushActiveEditor();
     try {
       localStorage.setItem('kerno:locale', nextLocale);
@@ -863,9 +1242,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       const next = { ...s.aiWorkingDirs };
       if (dir.trim()) next[targetId] = dir.trim();
       else delete next[targetId];
-      try {
-        localStorage.setItem('kerno:aiWorkingDirs', JSON.stringify(next));
-      } catch {}
+      persistJson('kerno:aiWorkingDirs', next);
       return { aiWorkingDirs: next };
     });
   },
@@ -904,8 +1281,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }, 4000);
   },
 
-  registerFlushHandler(fn) {
-    set({ flushHandler: fn });
+  registerFlushHandler(fn, paneKey = 'primary') {
+    set((s) => {
+      const next = { ...s.flushHandlers };
+      if (fn) next[paneKey] = fn;
+      else delete next[paneKey];
+      return { flushHandlers: next };
+    });
   },
 
   registerEditorActions(actions) {
@@ -917,9 +1299,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   async flushActiveEditor() {
-    const fn = get().flushHandler;
-    if (fn) {
-      await fn();
+    const handlers = Object.values(get().flushHandlers);
+    if (handlers.length > 0) {
+      await Promise.all(handlers.map((fn) => fn()));
     }
   },
 
@@ -944,13 +1326,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       });
     }
 
-    const activeId = state.activeId;
+    const visiblePageIds = [
+      state.primaryType === 'page' ? state.primaryId : null,
+      state.splitId && state.splitType === 'page' ? state.splitId : null,
+    ].filter((x): x is string => Boolean(x));
+
     const t = getMessages(state.locale);
-    if (
-      activeId &&
-      state.activeType === 'page' &&
-      (payload.full_reload || payload.affected_page_ids.includes(activeId))
-    ) {
+    const affectedVisible = visiblePageIds.some(
+      (pid) => payload.full_reload || payload.affected_page_ids.includes(pid),
+    );
+    if (affectedVisible) {
       if (state.saveStatus === 'saved') {
         set((s) => ({ pageReloadKey: s.pageReloadKey + 1 }));
         state.showToast(t.toastExternalSync);

@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
+  Columns2,
   Database,
   Download,
   FilePlus,
@@ -11,6 +12,7 @@ import {
   RotateCcw,
   Search,
   Settings,
+  Star,
   Trash2,
   Upload,
   X,
@@ -39,9 +41,13 @@ function arrayBufferToBase64(buf: ArrayBuffer): string {
 export function Sidebar() {
   const navItems = useWorkspaceStore((s) => s.navItems);
   const activeId = useWorkspaceStore((s) => s.activeId);
+  const favoriteIds = useWorkspaceStore((s) => s.favoriteIds);
   const trashItems = useWorkspaceStore((s) => s.trashItems);
   const trashOpen = useWorkspaceStore((s) => s.trashOpen);
   const selectItem = useWorkspaceStore((s) => s.selectItem);
+  const openTab = useWorkspaceStore((s) => s.openTab);
+  const openInSplit = useWorkspaceStore((s) => s.openInSplit);
+  const toggleFavorite = useWorkspaceStore((s) => s.toggleFavorite);
   const createPage = useWorkspaceStore((s) => s.createPage);
   const createDatabase = useWorkspaceStore((s) => s.createDatabase);
   const moveNavItem = useWorkspaceStore((s) => s.moveNavItem);
@@ -58,9 +64,10 @@ export function Sidebar() {
   const sidebarWidth = useWorkspaceStore((s) => s.sidebarWidth);
   const setSidebarOpen = useWorkspaceStore((s) => s.setSidebarOpen);
   const setSidebarWidth = useWorkspaceStore((s) => s.setSidebarWidth);
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
 
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [favoritesCollapsed, setFavoritesCollapsed] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
   const [resizing, setResizing] = useState(false);
@@ -81,6 +88,12 @@ export function Sidebar() {
   const mdDirInputRef = useRef<HTMLInputElement | null>(null);
 
   // 使用 nav_parent_id 组装树（包含位于缩进块内的子页面，绝不丢失节点）
+  const navById = new Map(navItems.map((n) => [n.id, n]));
+  const favoriteItems = favoriteIds
+    .map((id) => navById.get(id))
+    .filter((n): n is NavItem => Boolean(n));
+  const favoriteSet = new Set(favoriteIds);
+
   const byParent = new Map<string, NavItem[]>();
   for (const item of navItems) {
     const key = item.nav_parent_id ?? '__ROOT__';
@@ -189,7 +202,19 @@ export function Sidebar() {
               .filter(Boolean)
               .join(' ')}
             style={{ paddingLeft: 10 + depth * 14 }}
-            onClick={() => void selectItem(item.id, item.type)}
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey) {
+                void openTab(item.id, item.type, { background: e.shiftKey });
+                return;
+              }
+              void selectItem(item.id, item.type);
+            }}
+            onAuxClick={(e) => {
+              if (e.button === 1) {
+                e.preventDefault();
+                void openTab(item.id, item.type, { background: true });
+              }
+            }}
             onDragStart={(e) => {
               setDragId(item.id);
               e.dataTransfer.effectAllowed = 'move';
@@ -271,6 +296,29 @@ export function Sidebar() {
             <span className="nav-title">{item.title}</span>
 
             <div className="nav-actions" onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                className={favoriteSet.has(item.id) ? 'is-favorited' : ''}
+                title={
+                  favoriteSet.has(item.id)
+                    ? locale === 'zh'
+                      ? '取消收藏'
+                      : 'Remove favorite'
+                    : locale === 'zh'
+                      ? '收藏置顶'
+                      : 'Add to favorites'
+                }
+                onClick={() => toggleFavorite(item.id)}
+              >
+                <Star size={12} fill={favoriteSet.has(item.id) ? 'currentColor' : 'none'} />
+              </button>
+              <button
+                type="button"
+                title={locale === 'zh' ? '在右侧分屏打开' : 'Open in split view'}
+                onClick={() => void openInSplit(item.id, item.type)}
+              >
+                <Columns2 size={12} />
+              </button>
               {item.type === 'page' && (
                 <button
                   type="button"
@@ -415,6 +463,73 @@ export function Sidebar() {
         <span>{t.globalSearch}</span>
         <kbd>{formatShortcut('K')}</kbd>
       </button>
+
+      {favoriteItems.length > 0 && (
+        <div className="sidebar-favorites-block">
+          <button
+            type="button"
+            className="sidebar-section-toggle"
+            onClick={() => setFavoritesCollapsed((v) => !v)}
+          >
+            <span className="sidebar-section-left">
+              {favoritesCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+              <Star size={11} className="sidebar-fav-star-ic" fill="currentColor" />
+              <span>{locale === 'zh' ? '收藏置顶' : 'Favorites'}</span>
+            </span>
+            <span className="sidebar-section-count">{favoriteItems.length}</span>
+          </button>
+
+          {!favoritesCollapsed && (
+            <div className="sidebar-favorites-list">
+              {favoriteItems.map((fav) => {
+                const isActive = activeId === fav.id;
+                return (
+                  <div
+                    key={fav.id}
+                    className={`nav-row fav-row ${isActive ? 'active' : ''}`}
+                    style={{ paddingLeft: 12 }}
+                    onClick={(e) => {
+                      if (e.metaKey || e.ctrlKey) {
+                        void openTab(fav.id, fav.type, { background: e.shiftKey });
+                        return;
+                      }
+                      void selectItem(fav.id, fav.type);
+                    }}
+                    onAuxClick={(e) => {
+                      if (e.button === 1) {
+                        e.preventDefault();
+                        void openTab(fav.id, fav.type, { background: true });
+                      }
+                    }}
+                  >
+                    <span className="nav-icon-btn static">
+                      <BlockIcon icon={fav.icon} fallback={fav.type} size={14} />
+                    </span>
+                    <span className="nav-title">{fav.title}</span>
+                    <div className="nav-actions" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        title={locale === 'zh' ? '在右侧分屏打开' : 'Open in split view'}
+                        onClick={() => void openInSplit(fav.id, fav.type)}
+                      >
+                        <Columns2 size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        className="is-favorited"
+                        title={locale === 'zh' ? '取消收藏' : 'Remove favorite'}
+                        onClick={() => toggleFavorite(fav.id)}
+                      >
+                        <Star size={12} fill="currentColor" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="sidebar-section-header">
         <span>{t.workspaceSection}</span>

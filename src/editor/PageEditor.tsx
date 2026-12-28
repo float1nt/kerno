@@ -102,6 +102,7 @@ interface InnerEditorProps {
   initialBaseline: Map<string, BlockSnap>;
   backlinks: BacklinkItem[];
   parentDb?: { id: string; title: string; icon: string } | null;
+  paneId: 'primary' | 'secondary';
 }
 
 function InnerBlockNoteEditor({
@@ -110,7 +111,10 @@ function InnerBlockNoteEditor({
   initialBaseline,
   backlinks,
   parentDb,
+  paneId,
 }: InnerEditorProps) {
+  const focusedPane = useWorkspaceStore((s) => s.focusedPane);
+  const isFocusedPane = focusedPane === paneId;
   const setSaveStatus = useWorkspaceStore((s) => s.setSaveStatus);
   const refreshNav = useWorkspaceStore((s) => s.refreshNav);
   const notifyContainersDeleted = useWorkspaceStore((s) => s.notifyContainersDeleted);
@@ -403,6 +407,7 @@ function InnerBlockNoteEditor({
 
   // 数据库行页面不在侧边栏 navItems 中，同步顶栏面包屑为「所属数据库 / 当前行标题」
   useEffect(() => {
+    if (!isFocusedPane) return;
     if (!parentDb) {
       setActiveBreadcrumb(null);
       return;
@@ -413,10 +418,11 @@ function InnerBlockNoteEditor({
       parent: parentDb,
     });
     return () => setActiveBreadcrumb(null);
-  }, [parentDb, icon, title, t.untitledPage, setActiveBreadcrumb]);
+  }, [isFocusedPane, parentDb, icon, title, t.untitledPage, setActiveBreadcrumb]);
 
   // 将 BlockNote/TipTap 的撤销与重做能力暴露给顶栏按钮，并随每笔 ProseMirror 事务实时刷新可用态
   useEffect(() => {
+    if (!isFocusedPane) return;
     const tiptap = editor._tiptapEditor as unknown as {
       can: () => { undo: () => boolean; redo: () => boolean };
       chain: () => {
@@ -453,7 +459,7 @@ function InnerBlockNoteEditor({
       tiptap.off('transaction', syncActions);
       registerEditorActions(null);
     };
-  }, [editor, registerEditorActions]);
+  }, [editor, isFocusedPane, registerEditorActions]);
 
   const controllerRef = useRef<PageSyncController | null>(null);
   const titleTimerRef = useRef<number | null>(null);
@@ -523,7 +529,7 @@ function InnerBlockNoteEditor({
       }
       await flushTitleNow();
       await controller.flush();
-    });
+    }, paneId);
 
     const onBeforeUnload = () => {
       void flushTitleNow();
@@ -537,12 +543,13 @@ function InnerBlockNoteEditor({
         window.clearTimeout(titleTimerRef.current);
         titleTimerRef.current = null;
       }
-      registerFlushHandler(null);
+      registerFlushHandler(null, paneId);
       controller.dispose();
     };
   }, [
     editor,
     page.id,
+    paneId,
     initialBaseline,
     setSaveStatus,
     refreshNav,
@@ -1150,7 +1157,13 @@ function InnerBlockNoteEditor({
   );
 }
 
-export function PageEditor({ pageId }: { pageId: string }) {
+export function PageEditor({
+  pageId,
+  paneId = 'primary',
+}: {
+  pageId: string;
+  paneId?: 'primary' | 'secondary';
+}) {
   const pageReloadKey = useWorkspaceStore((s) => s.pageReloadKey);
   const recoverFromMissingPage = useWorkspaceStore((s) => s.recoverFromMissingPage);
   const { locale, t } = useI18n();
@@ -1210,12 +1223,13 @@ export function PageEditor({ pageId }: { pageId: string }) {
   // key 含 pageReloadKey 与 locale：切换语言或外部同步时强制重建编辑器词典与 Baseline
   return (
     <InnerBlockNoteEditor
-      key={`${bundle.page.id}:${pageReloadKey}:${locale}`}
+      key={`${paneId}:${bundle.page.id}:${pageReloadKey}:${locale}`}
       page={bundle.page}
       initialBlocks={prepared.initialBlocks}
       initialBaseline={prepared.baseline}
       backlinks={bundle.backlinks}
       parentDb={bundle.parent_db}
+      paneId={paneId}
     />
   );
 }

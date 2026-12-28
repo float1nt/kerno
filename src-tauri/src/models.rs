@@ -543,3 +543,60 @@ pub struct InsertDraftResult {
     pub tx_id: String,
     pub block_count: usize,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentThreadSummary {
+    pub id: String,
+    pub title: String,
+    pub provider: String,
+    pub model: String,
+    pub effort: String,
+    pub session_id: Option<String>,
+    pub target_id: Option<String>,
+    pub target_type: String,
+    pub target_title: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    #[serde(default)]
+    pub run_count: usize,
+    #[serde(default)]
+    pub last_preview: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentRunRecord {
+    pub id: String,
+    pub provider: String,
+    pub provider_label: String,
+    pub model_label: String,
+    pub mode: String,
+    pub prompt: String,
+    pub target_id: Option<String>,
+    pub target_type: String,
+    pub target_title: String,
+    pub selected_text: Option<String>,
+    pub status: String,
+    pub text: String,
+    #[serde(default)]
+    pub tools: Vec<String>,
+    #[serde(default)]
+    pub errors: Vec<String>,
+    #[serde(default)]
+    pub stderr_lines: Vec<String>,
+    pub changes: Option<AgentRunChanges>,
+    #[serde(default)]
+    pub undone: bool,
+    #[serde(default)]
+    pub inserted: bool,
+    pub exit_code: Option<i32>,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentThreadDetail {
+    pub thread: AgentThreadSummary,
+    pub runs: Vec<AgentRunRecord>,
+}

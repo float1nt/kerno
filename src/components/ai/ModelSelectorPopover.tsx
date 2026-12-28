@@ -241,9 +241,12 @@ export function ModelSelectorPopover({
       return locale === 'zh' ? '自定义命令' : 'Custom CLI';
     }
     if (activeModelOption) {
+      if (!activeModelOption.id) {
+        return locale === 'zh' ? '默认' : 'Default';
+      }
       return activeModelOption.label.replace(/\s*\(配置默认\)|\s*\(默认\)|\s*\(Default\)/gi, '');
     }
-    return effectiveModelId || (locale === 'zh' ? '默认模型' : 'Default');
+    return effectiveModelId || (locale === 'zh' ? '默认' : 'Default');
   }, [activeProvider, activeModelOption, effectiveModelId, locale]);
 
   const updatePosition = () => {

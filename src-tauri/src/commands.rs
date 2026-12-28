@@ -2,19 +2,24 @@ use serde_json::Value;
 use tauri::{ipc::InvokeBody, State};
 
 use crate::agent_runner::{
-    append_markdown_draft, detect_agent_providers as detect_providers_impl,
-    get_agent_api_keys_status as get_api_keys_impl, probe_agent_provider as probe_provider_impl,
-    save_agent_api_key as save_api_key_impl, spawn_agent_run, undo_agent_run_txs, AgentManager,
+    append_markdown_draft, delete_agent_thread as delete_thread_impl,
+    detect_agent_providers as detect_providers_impl,
+    get_agent_api_keys_status as get_api_keys_impl, list_agent_threads as list_threads_impl,
+    load_agent_thread as load_thread_impl, probe_agent_provider as probe_provider_impl,
+    save_agent_api_key as save_api_key_impl,
+    save_agent_thread_snapshot as save_thread_snapshot_impl, spawn_agent_run, undo_agent_run_txs,
+    AgentManager,
 };
 use crate::assets::{gc_assets as run_gc_assets, get_workspace_info as query_workspace_info, save_asset};
 use crate::db::AppState;
 use crate::markdown_io::{export_markdown_directory as run_export_md, import_markdown_files as run_import_md};
 use crate::models::{
-    AgentApiKeyStatus, AgentProbeResult, AgentProviderInfo, AgentRunRequest, ApplyOpsResult,
-    BoardQueryResult, BoardQuerySpec, CliInfo, DatabaseRowOption, GcAssetsResult,
-    InsertDraftResult, MarkdownExportResult, MarkdownImportAsset, MarkdownImportFile,
-    MarkdownImportResult, MutationOp, NavItem, PageBundle, SearchHit, TrashItem,
-    UndoAgentRunResult, UploadAssetResult, ViewQueryResult, ViewQuerySpec, WorkspaceInfo,
+    AgentApiKeyStatus, AgentProbeResult, AgentProviderInfo, AgentRunRecord, AgentRunRequest,
+    AgentThreadDetail, AgentThreadSummary, ApplyOpsResult, BoardQueryResult, BoardQuerySpec,
+    CliInfo, DatabaseRowOption, GcAssetsResult, InsertDraftResult, MarkdownExportResult,
+    MarkdownImportAsset, MarkdownImportFile, MarkdownImportResult, MutationOp, NavItem, PageBundle,
+    SearchHit, TrashItem, UndoAgentRunResult, UploadAssetResult, ViewQueryResult, ViewQuerySpec,
+    WorkspaceInfo,
 };
 use crate::mutation_engine::{apply_ops as exec_apply_ops, undo_tx as exec_undo_tx};
 use crate::query_compiler::{execute_board_view_query, execute_two_stage_view_query};
@@ -315,4 +320,40 @@ pub fn insert_agent_draft(
     markdown: String,
 ) -> Result<InsertDraftResult, String> {
     append_markdown_draft(&state, &page_id, &markdown).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_agent_threads(
+    state: State<'_, AppState>,
+) -> Result<Vec<AgentThreadSummary>, String> {
+    let conn = state.read_conn.lock().map_err(|e| e.to_string())?;
+    list_threads_impl(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn load_agent_thread(
+    state: State<'_, AppState>,
+    thread_id: String,
+) -> Result<Option<AgentThreadDetail>, String> {
+    let conn = state.read_conn.lock().map_err(|e| e.to_string())?;
+    load_thread_impl(&conn, &thread_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn save_agent_thread_snapshot(
+    state: State<'_, AppState>,
+    thread: AgentThreadSummary,
+    runs: Vec<AgentRunRecord>,
+) -> Result<(), String> {
+    let mut conn = state.write_conn.lock().map_err(|e| e.to_string())?;
+    save_thread_snapshot_impl(&mut conn, &thread, &runs).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_agent_thread(
+    state: State<'_, AppState>,
+    thread_id: String,
+) -> Result<(), String> {
+    let conn = state.write_conn.lock().map_err(|e| e.to_string())?;
+    delete_thread_impl(&conn, &thread_id).map_err(|e| e.to_string())
 }

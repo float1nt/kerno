@@ -405,16 +405,24 @@ export function SettingsModal() {
                       <kbd className="kbd-key">{formatShortcut('K')}</kbd>
                     </div>
                     <div className="shortcut-chip">
-                      <span>{t.editorSave.split(' ')[0]}</span>
-                      <kbd className="kbd-key">{formatShortcut('S')}</kbd>
+                      <span>{locale === 'zh' ? '页内查找' : 'Find in Page'}</span>
+                      <kbd className="kbd-key">{formatShortcut('F')}</kbd>
                     </div>
                     <div className="shortcut-chip">
                       <span>{locale === 'zh' ? '折叠 / 展开侧边栏' : 'Toggle Sidebar'}</span>
                       <kbd className="kbd-key">{formatShortcut('\\')}</kbd>
                     </div>
                     <div className="shortcut-chip">
+                      <span>{locale === 'zh' ? '开启 / 关闭左右分屏' : 'Toggle Split View'}</span>
+                      <kbd className="kbd-key">{formatShortcut('\\', { shift: true })}</kbd>
+                    </div>
+                    <div className="shortcut-chip">
                       <span>{locale === 'zh' ? '打开 / 收起 AI 协作' : 'Toggle AI Panel'}</span>
                       <kbd className="kbd-key">{formatShortcut('J')}</kbd>
+                    </div>
+                    <div className="shortcut-chip">
+                      <span>{t.editorSave.split(' ')[0]}</span>
+                      <kbd className="kbd-key">{formatShortcut('S')}</kbd>
                     </div>
                     <div className="shortcut-chip">
                       <span>

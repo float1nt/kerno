@@ -108,3 +108,46 @@ CREATE TABLE IF NOT EXISTS local_meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS agent_threads (
+    id           TEXT PRIMARY KEY,
+    title        TEXT NOT NULL,
+    provider     TEXT NOT NULL,
+    model        TEXT NOT NULL DEFAULT '',
+    effort       TEXT NOT NULL DEFAULT '',
+    session_id   TEXT,
+    target_id    TEXT,
+    target_type  TEXT NOT NULL DEFAULT 'page',
+    target_title TEXT NOT NULL DEFAULT '',
+    created_at   INTEGER NOT NULL,
+    updated_at   INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_threads_updated ON agent_threads(updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS agent_runs (
+    id             TEXT PRIMARY KEY,
+    thread_id      TEXT NOT NULL REFERENCES agent_threads(id) ON DELETE CASCADE,
+    provider       TEXT NOT NULL,
+    provider_label TEXT NOT NULL,
+    model_label    TEXT NOT NULL,
+    mode           TEXT NOT NULL,
+    prompt         TEXT NOT NULL,
+    target_id      TEXT,
+    target_type    TEXT NOT NULL DEFAULT 'page',
+    target_title   TEXT NOT NULL DEFAULT '',
+    selected_text  TEXT,
+    status         TEXT NOT NULL,
+    text           TEXT NOT NULL DEFAULT '',
+    tools_json     TEXT NOT NULL DEFAULT '[]',
+    errors_json    TEXT NOT NULL DEFAULT '[]',
+    stderr_json    TEXT NOT NULL DEFAULT '[]',
+    changes_json   TEXT,
+    undone         INTEGER NOT NULL DEFAULT 0,
+    inserted       INTEGER NOT NULL DEFAULT 0,
+    exit_code      INTEGER,
+    created_at     INTEGER NOT NULL,
+    updated_at     INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_runs_thread ON agent_runs(thread_id, created_at ASC);

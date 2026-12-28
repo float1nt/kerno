@@ -475,3 +475,48 @@ export interface InsertDraftResult {
   tx_id: string;
   block_count: number;
 }
+
+export interface AgentThreadSummary {
+  id: string;
+  title: string;
+  provider: string;
+  model: string;
+  effort: string;
+  session_id: string | null;
+  target_id: string | null;
+  target_type: 'page' | 'database';
+  target_title: string;
+  created_at: number;
+  updated_at: number;
+  run_count: number;
+  last_preview: string;
+}
+
+export interface AgentRunRecord {
+  id: string;
+  provider: string;
+  provider_label: string;
+  model_label: string;
+  mode: AgentMode;
+  prompt: string;
+  target_id: string | null;
+  target_type: 'page' | 'database';
+  target_title: string;
+  selected_text?: string | null;
+  status: 'running' | 'done' | 'cancelled' | 'error';
+  text: string;
+  tools: string[];
+  errors: string[];
+  stderr_lines: string[];
+  changes: AgentRunChanges | null;
+  undone: boolean;
+  inserted: boolean;
+  exit_code?: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface AgentThreadDetail {
+  thread: AgentThreadSummary;
+  runs: AgentRunRecord[];
+}

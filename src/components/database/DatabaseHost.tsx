@@ -45,6 +45,7 @@ export type DatabaseHostMode = 'page' | 'inline' | 'linked';
 interface DatabaseHostProps {
   dbId: string;
   mode?: DatabaseHostMode;
+  paneId?: 'primary' | 'secondary';
   initialViewId?: string | null;
   onActiveViewChange?: (viewId: string) => void;
   onRemoveBlock?: () => void;
@@ -61,10 +62,13 @@ function countFilterRules(filter: FilterNode | null | undefined): number {
 export function DatabaseHost({
   dbId,
   mode = 'page',
+  paneId = 'primary',
   initialViewId = null,
   onActiveViewChange,
   onRemoveBlock,
 }: DatabaseHostProps) {
+  const focusedPane = useWorkspaceStore((s) => s.focusedPane);
+  const isFocusedPane = focusedPane === paneId;
   const selectItem = useWorkspaceStore((s) => s.selectItem);
   const deleteItem = useWorkspaceStore((s) => s.deleteItem);
   const showToast = useWorkspaceStore((s) => s.showToast);
@@ -344,14 +348,22 @@ export function DatabaseHost({
   const isEmbedded = mode === 'inline' || mode === 'linked';
 
   useEffect(() => {
-    if (isEmbedded) return;
+    if (isEmbedded || !isFocusedPane) return;
     registerEditorActions({
       undo: () => void handleUndo(),
       redo: () => void handleRedo(),
       canUndo: undoStack.length > 0,
       canRedo: redoStack.length > 0,
     });
-  }, [isEmbedded, undoStack.length, redoStack.length, handleUndo, handleRedo, registerEditorActions]);
+  }, [
+    isEmbedded,
+    isFocusedPane,
+    undoStack.length,
+    redoStack.length,
+    handleUndo,
+    handleRedo,
+    registerEditorActions,
+  ]);
 
   useEffect(() => {
     if (isEmbedded) return;
@@ -362,12 +374,21 @@ export function DatabaseHost({
         await new Promise((r) => window.setTimeout(r, 30));
       }
       await flushPendingViewSave();
-    });
+    }, paneId);
     return () => {
-      registerFlushHandler(null);
-      registerEditorActions(null);
+      registerFlushHandler(null, paneId);
+      if (isFocusedPane) {
+        registerEditorActions(null);
+      }
     };
-  }, [isEmbedded, flushPendingViewSave, registerFlushHandler, registerEditorActions]);
+  }, [
+    isEmbedded,
+    isFocusedPane,
+    paneId,
+    flushPendingViewSave,
+    registerFlushHandler,
+    registerEditorActions,
+  ]);
 
   const updateActiveViewConfig = (patch: Partial<DatabaseView['config']>) => {
     if (!activeView) return;

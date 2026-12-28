@@ -3,7 +3,10 @@ import type {
   AgentApiKeyStatus,
   AgentProbeResult,
   AgentProviderInfo,
+  AgentRunRecord,
   AgentRunRequest,
+  AgentThreadDetail,
+  AgentThreadSummary,
   ApplyOpsResult,
   BoardQueryResult,
   BoardQuerySpec,
@@ -247,5 +250,55 @@ export const apiClient = {
       return invoke<InsertDraftResult>('insert_agent_draft', { pageId, markdown });
     }
     return Promise.reject(new Error('仅在桌面原生版可用'));
+  },
+
+  listAgentThreads(): Promise<AgentThreadSummary[]> {
+    if (isTauriRuntime()) return invoke<AgentThreadSummary[]>('list_agent_threads');
+    try {
+      const raw = localStorage.getItem('kerno:webAgentThreads');
+      const map = raw ? (JSON.parse(raw) as Record<string, AgentThreadDetail>) : {};
+      return Promise.resolve(
+        Object.values(map)
+          .map((d) => d.thread)
+          .sort((a, b) => b.updated_at - a.updated_at),
+      );
+    } catch {
+      return Promise.resolve([]);
+    }
+  },
+
+  loadAgentThread(threadId: string): Promise<AgentThreadDetail | null> {
+    if (isTauriRuntime()) return invoke<AgentThreadDetail | null>('load_agent_thread', { threadId });
+    try {
+      const raw = localStorage.getItem('kerno:webAgentThreads');
+      const map = raw ? (JSON.parse(raw) as Record<string, AgentThreadDetail>) : {};
+      return Promise.resolve(map[threadId] ?? null);
+    } catch {
+      return Promise.resolve(null);
+    }
+  },
+
+  saveAgentThreadSnapshot(thread: AgentThreadSummary, runs: AgentRunRecord[]): Promise<void> {
+    if (isTauriRuntime()) {
+      return invoke<void>('save_agent_thread_snapshot', { thread, runs });
+    }
+    try {
+      const raw = localStorage.getItem('kerno:webAgentThreads');
+      const map = raw ? (JSON.parse(raw) as Record<string, AgentThreadDetail>) : {};
+      map[thread.id] = { thread, runs };
+      localStorage.setItem('kerno:webAgentThreads', JSON.stringify(map));
+    } catch {}
+    return Promise.resolve();
+  },
+
+  deleteAgentThread(threadId: string): Promise<void> {
+    if (isTauriRuntime()) return invoke<void>('delete_agent_thread', { threadId });
+    try {
+      const raw = localStorage.getItem('kerno:webAgentThreads');
+      const map = raw ? (JSON.parse(raw) as Record<string, AgentThreadDetail>) : {};
+      delete map[threadId];
+      localStorage.setItem('kerno:webAgentThreads', JSON.stringify(map));
+    } catch {}
+    return Promise.resolve();
   },
 };
