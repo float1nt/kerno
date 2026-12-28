@@ -181,6 +181,9 @@ export function exportMarkdownDirectory(
         const props = (obj.props ?? {}) as { pageId?: string; title?: string };
         const wiki = (props.pageId && nodeWikiTarget.get(props.pageId)) || props.title || '无标题';
         out.push(`[[${wiki}]]`);
+      } else if (obj.type === 'inlineMath') {
+        const latex = String((obj.props as { latex?: string } | undefined)?.latex || '').trim();
+        if (latex) out.push(`$${latex}$`);
       }
     }
     return out.join('');
@@ -332,6 +335,11 @@ export function exportMarkdownDirectory(
           lines.push(`${indent}\`\`\`${lang}`, blk.plain_text, `${indent}\`\`\``, '');
         } else if (blk.type === 'quote') {
           lines.push(`${indent}> ${inlineMd}`, '');
+        } else if (blk.type === 'math') {
+          const latex = String(c.props?.latex || blk.plain_text || '').trim();
+          if (latex) {
+            lines.push(`${indent}$$`, latex, `${indent}$$`, '');
+          }
         } else if (inlineMd.trim().length > 0) {
           lines.push(`${indent}${inlineMd}`, '');
         }

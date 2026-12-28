@@ -6,6 +6,7 @@ import { useI18n } from '../i18n';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { DatabaseHost } from '../components/database/DatabaseHost';
 import { BlockIcon } from '../components/icons/BlockIcon';
+import { InlineMathContent, MathBlock } from './MathBlocks';
 
 const ISOLATED_EVENTS = [
   'keydown',
@@ -291,6 +292,7 @@ export const appBlockSchema = BlockNoteSchema.create({
   blockSpecs: {
     ...defaultBlockSpecs,
     quote: QuoteBlock,
+    math: MathBlock,
     subPage: SubPageBlock,
     inlineDatabase: InlineDatabaseBlock,
     linkedView: LinkedViewBlock,
@@ -298,6 +300,7 @@ export const appBlockSchema = BlockNoteSchema.create({
   inlineContentSpecs: {
     ...defaultInlineContentSpecs,
     pageMention: PageMentionInline,
+    inlineMath: InlineMathContent,
   },
 });
 

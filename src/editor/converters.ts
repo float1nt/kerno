@@ -7,8 +7,8 @@ import {
   type EditorBlockLike,
 } from './treeDiff';
 
-// 严格从 @blocknote/core 实际注册的 defaultBlockSpecs 派生 + 我们自定义注册的 quote，彻底杜绝 Schema 漂移导致白屏/黑屏
-const SUPPORTED_EDITOR_TYPES = new Set<string>([...Object.keys(defaultBlockSpecs), 'quote']);
+// 严格从 @blocknote/core 实际注册的 defaultBlockSpecs 派生 + 我们自定义注册的 quote/math，彻底杜绝 Schema 漂移导致白屏/黑屏
+const SUPPORTED_EDITOR_TYPES = new Set<string>([...Object.keys(defaultBlockSpecs), 'quote', 'math']);
 
 const ALLOWED_CODE_LANGUAGES = new Set<string>(
   (defaultBlockSpecs.codeBlock.config.propSchema.language.values as readonly string[] | undefined) ?? [

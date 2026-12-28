@@ -19,6 +19,7 @@ import {
   Loader2,
   PlusCircle,
   Quote,
+  Sigma,
 } from 'lucide-react';
 import { v7 as uuidv7 } from 'uuid';
 import { generateKeyBetween, generateNKeysBetween } from 'fractional-indexing';
@@ -270,6 +271,49 @@ function InnerBlockNoteEditor({
       ) {
         // 阻止 BlockNote 联想菜单抢先消费中文输入法确认回车，让 IME 正常上屏中文
         e.stopImmediatePropagation();
+        return;
+      }
+
+      // Markdown 块级公式快捷触发：空段输入 `$$` 按回车/空格，或 `$$公式$$` 按回车直接转为 KaTeX 公式块
+      if (
+        !editor.suggestionMenus.shown &&
+        !isComposingRef.current &&
+        !e.isComposing &&
+        (e.key === 'Enter' || e.key === ' ') &&
+        !e.shiftKey &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey
+      ) {
+        const view = editor.prosemirrorView;
+        if (!view) return;
+        const { selection } = view.state;
+        if (!selection.empty) return;
+        const $from = selection.$from;
+        if ($from.parent.type.spec.code) return;
+        const fullText = $from.parent.textContent.trim();
+        let matchedLatex: string | null = null;
+        if (fullText === '$$') {
+          matchedLatex = '';
+        } else if (
+          e.key === 'Enter' &&
+          fullText.startsWith('$$') &&
+          fullText.endsWith('$$') &&
+          fullText.length > 4
+        ) {
+          matchedLatex = fullText.slice(2, -2).trim();
+        }
+        if (matchedLatex !== null) {
+          const curBlock = editor.getTextCursorPosition().block;
+          if (curBlock.type === 'paragraph') {
+            e.preventDefault();
+            e.stopPropagation();
+            editor.replaceBlocks([curBlock], [
+              { id: uuidv7(), type: 'math', props: { latex: matchedLatex } },
+            ]);
+            controllerRef.current?.markDirty();
+          }
+        }
       }
     };
 
@@ -579,6 +623,64 @@ function InnerBlockNoteEditor({
     await refreshNav();
   }, [editor, refreshNav, bumpDbVersion, locale, t.untitledDb]);
 
+  /** 插入块级 LaTeX 公式（$$ ... $$） */
+  const insertMathBlockAtCursor = useCallback(
+    (latex = '') => {
+      const newBlock = {
+        id: uuidv7(),
+        type: 'math' as const,
+        props: { latex },
+      };
+      const currentBlock = editor.getTextCursorPosition().block;
+      const isEmptyPara =
+        currentBlock.type === 'paragraph' &&
+        Array.isArray(currentBlock.content) &&
+        currentBlock.content.length === 0;
+      if (isEmptyPara) {
+        editor.replaceBlocks([currentBlock], [newBlock]);
+      } else {
+        editor.insertBlocks([newBlock], currentBlock, 'after');
+      }
+      controllerRef.current?.markDirty();
+    },
+    [editor],
+  );
+
+  /** 行内输入 `$公式$` 后自动转为可交互 KaTeX 行内公式节点（支持 Cmd+Z 撤销） */
+  const tryConvertInlineMathAtCursor = useCallback(() => {
+    if (isComposingRef.current || editor.suggestionMenus.shown) return;
+    const view = editor.prosemirrorView;
+    if (!view) return;
+    const { state } = view;
+    const { selection } = state;
+    if (!selection.empty) return;
+    const $from = selection.$from;
+    if ($from.parent.type.spec.code) return;
+    const inlineMathType = state.schema.nodes.inlineMath;
+    if (!inlineMathType) return;
+
+    const textBefore = $from.parent.textBetween(0, $from.parentOffset, '\uFFFC', '\uFFFC');
+    if (!textBefore.endsWith('$') || textBefore.endsWith('$$') || textBefore.endsWith('\\$')) {
+      return;
+    }
+    const match = textBefore.match(/(^|[^\\$])\$([^$\n\uFFFC]+)\$$/);
+    if (!match) return;
+    const expr = match[2];
+    // 排除前后带空格（如价格 `$100 与 $200`）
+    if (!expr || expr.startsWith(' ') || expr.endsWith(' ')) return;
+    // 排除纯数字价格对（如 `$10` 到 `$20` 误拼）
+    if (/^\d[\d,.]*$/.test(expr) && textBefore.indexOf('$') === textBefore.length - expr.length - 2) {
+      // 单纯数字如 `$100$` 仍可能是用户想打公式，只在明显包含空格时已在上方排除
+    }
+
+    const matchLen = expr.length + 2; // `$` + expr + `$`
+    const from = selection.from - matchLen;
+    const to = selection.from;
+    const node = inlineMathType.create({ latex: expr.trim() });
+    const tr = state.tr.replaceWith(from, to, [node, state.schema.text(' ')]);
+    view.dispatch(tr);
+  }, [editor]);
+
   /** 插入关联数据库视图（Linked View） */
   const insertLinkedViewAtCursor = useCallback(() => {
     const newBlock = {
@@ -662,6 +764,30 @@ function InnerBlockNoteEditor({
             controllerRef.current?.markDirty();
           },
         },
+        {
+          title: t.slashMathTitle,
+          subtext: t.slashMathSub,
+          group: t.slashGroupWorkspace,
+          icon: <Sigma size={16} />,
+          aliases: ['math', 'latex', 'equation', 'katex', 'formula', '公式', '数学', '块级公式', 'gongshi', 'gs', 'shuxue'],
+          onItemClick: () => {
+            insertMathBlockAtCursor('');
+          },
+        },
+        {
+          title: t.slashInlineMathTitle,
+          subtext: t.slashInlineMathSub,
+          group: t.slashGroupWorkspace,
+          icon: <Sigma size={15} />,
+          aliases: ['inlinemath', 'inline', '行内公式', '行内', 'hangneigongshi', 'hngs'],
+          onItemClick: () => {
+            editor.insertInlineContent([
+              { type: 'inlineMath', props: { latex: '' } },
+              ' ',
+            ]);
+            controllerRef.current?.markDirty();
+          },
+        },
       ];
 
       const allItems = [...customItems, ...defaults];
@@ -681,7 +807,14 @@ function InnerBlockNoteEditor({
       }
       return filtered.length > 0 ? filtered : filterSuggestionItems(allItems, norm);
     },
-    [editor, insertSubPageAtCursor, insertInlineDatabaseAtCursor, insertLinkedViewAtCursor, t],
+    [
+      editor,
+      insertSubPageAtCursor,
+      insertInlineDatabaseAtCursor,
+      insertLinkedViewAtCursor,
+      insertMathBlockAtCursor,
+      t,
+    ],
   );
 
   /** `@` 双向链接菜单项（融合本地目录与后端 CJK FTS5 全库检索，支持页面、数据库与数据库行文档） */
@@ -915,6 +1048,7 @@ function InnerBlockNoteEditor({
             theme={theme}
             slashMenu={false}
             onChange={() => {
+              tryConvertInlineMathAtCursor();
               controllerRef.current?.markDirty();
               refreshHeadings();
             }}

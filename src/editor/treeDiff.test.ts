@@ -146,3 +146,47 @@ test('linkedView emits upsert_block with flat targetDbId/viewId content on creat
     assert.deepEqual(updateOps[0].content, { targetDbId: 'db-99', viewId: 'v-2' });
   }
 });
+
+test('math block and inlineMath extract latex into plain_text for FTS5 and diff updates cleanly', () => {
+  const pageId = 'page-1';
+  const deleted = new Set<string>();
+
+  const blocks: EditorBlockLike[] = [
+    {
+      id: 'p-1',
+      type: 'paragraph',
+      content: [
+        { type: 'text', text: '公式 ', styles: {} },
+        { type: 'inlineMath', props: { latex: 'E=mc^2' } },
+      ],
+    },
+    {
+      id: 'm-1',
+      type: 'math',
+      props: { latex: '\\sum_{i=1}^n x_i' },
+    },
+  ];
+
+  const { ops, nextBaseline } = diffDocumentToOps(pageId, blocks, new Map(), deleted);
+  assert.equal(ops.length, 2);
+  if (ops[0].op === 'upsert_block') {
+    assert.equal(ops[0].plain_text, '公式 E=mc^2');
+  }
+  if (ops[1].op === 'upsert_block') {
+    assert.equal(ops[1].type, 'math');
+    assert.equal(ops[1].plain_text, '\\sum_{i=1}^n x_i');
+  }
+
+  // 修改块级公式内容应只触发 1 条 upsert_block
+  const updated: EditorBlockLike[] = [
+    blocks[0],
+    { id: 'm-1', type: 'math', props: { latex: '\\int_0^1 x^2 dx' } },
+  ];
+  const { ops: ops2 } = diffDocumentToOps(pageId, updated, nextBaseline, deleted);
+  assert.equal(ops2.length, 1);
+  assert.equal(ops2[0].op, 'upsert_block');
+  if (ops2[0].op === 'upsert_block') {
+    assert.equal(ops2[0].id, 'm-1');
+    assert.equal(ops2[0].plain_text, '\\int_0^1 x^2 dx');
+  }
+});

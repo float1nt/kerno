@@ -11,6 +11,7 @@ export type BlockType =
   | 'checkListItem'
   | 'codeBlock'
   | 'quote'
+  | 'math'
   | 'table'
   | 'image'
   | 'divider'

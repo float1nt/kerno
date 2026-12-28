@@ -67,6 +67,14 @@ export function extractBlockTextAndMentions(block: EditorBlockLike): {
       contentPayload: { targetDbId, viewId },
     };
   }
+  if (block.type === 'math') {
+    const latex = String(block.props?.latex || '');
+    return {
+      plainText: latex,
+      mentions: [],
+      contentPayload: { props: { latex }, inlineContent: [] },
+    };
+  }
 
   const walkInline = (items: unknown) => {
     if (!Array.isArray(items)) return;
@@ -84,6 +92,9 @@ export function extractBlockTextAndMentions(block: EditorBlockLike): {
         mentions.add((obj.props as { pageId: string }).pageId);
         const title = String((obj.props as { title?: string })?.title || '');
         if (title) textParts.push(`@${title} `);
+      } else if (obj.type === 'inlineMath') {
+        const latex = String((obj.props as { latex?: string })?.latex || '');
+        if (latex) textParts.push(latex);
       }
     }
   };

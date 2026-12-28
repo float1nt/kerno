@@ -3450,6 +3450,214 @@ body.is-col-resizing * {
   line-height: 1.65;
 }
 
+/* ===== KaTeX LaTeX 块级公式与行内公式 ===== */
+.kerno-math-block {
+  margin: 6px 0;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  background: transparent;
+  transition: background var(--transition-fast), border-color var(--transition-fast), box-shadow var(--transition-fast);
+  cursor: pointer;
+}
+.kerno-math-block:hover {
+  background: var(--bg-hover);
+  border-color: var(--border);
+}
+.kerno-math-block.is-empty {
+  background: var(--bg-sidebar);
+  border: 1px dashed var(--border-strong);
+}
+.kerno-math-block.is-editing {
+  background: var(--bg-elevated);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(35, 131, 226, 0.12);
+  cursor: default;
+}
+.kerno-math-preview {
+  padding: 14px 18px;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow-x: auto;
+}
+.kerno-math-katex {
+  max-width: 100%;
+  color: var(--text);
+  font-size: 1.05em;
+}
+.kerno-math-katex .katex-display {
+  margin: 0;
+}
+.kerno-math-placeholder {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+.kerno-math-editor-panel {
+  border-top: 1px solid var(--border);
+  padding: 10px 12px 9px;
+  background: var(--bg-sidebar);
+  border-radius: 0 0 calc(var(--radius-md) - 1px) calc(var(--radius-md) - 1px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.kerno-math-textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 54px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  outline: none;
+}
+.kerno-math-textarea:focus {
+  border-color: var(--accent);
+}
+.kerno-math-error {
+  padding: 5px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--danger-soft);
+  color: var(--danger-text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  word-break: break-word;
+}
+.kerno-math-editor-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.kerno-math-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.kerno-math-editor-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.kerno-math-del-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.kerno-math-del-btn:hover {
+  border-color: rgba(224, 62, 62, 0.4);
+  color: var(--danger-text);
+  background: var(--danger-soft);
+}
+.kerno-math-done-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: var(--accent);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.kerno-math-done-btn:hover {
+  opacity: 0.92;
+}
+
+.kerno-inline-math {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 3px;
+  margin: 0 1px;
+  border-radius: 4px;
+  vertical-align: baseline;
+  cursor: pointer;
+  transition: background var(--transition-fast), box-shadow var(--transition-fast);
+}
+.kerno-inline-math:hover,
+.kerno-inline-math.is-open {
+  background: var(--accent-soft);
+}
+.kerno-inline-math.is-open {
+  box-shadow: 0 0 0 1px rgba(35, 131, 226, 0.35);
+}
+.kerno-inline-math.is-empty {
+  background: var(--bg-hover);
+  border: 1px dashed var(--border-strong);
+  padding: 0 6px;
+}
+.kerno-inline-math-empty {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.kerno-inline-math-popover {
+  position: fixed;
+  z-index: 1260;
+  padding: 9px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  animation: kerno-pop-in 0.12s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.kerno-inline-math-pop-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.kerno-inline-math-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-sidebar);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  outline: none;
+}
+.kerno-inline-math-input:focus {
+  border-color: var(--accent);
+}
+.kerno-inline-math-pop-preview {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-sidebar);
+  text-align: center;
+  overflow-x: auto;
+  color: var(--text);
+}
+
 /* 统一全站图标按钮与视图标签尺寸 Token */
 .topbar-icon-btn,
 .brand-settings-btn {

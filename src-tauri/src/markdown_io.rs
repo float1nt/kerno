@@ -475,6 +475,17 @@ pub fn export_markdown_directory(
                             .unwrap_or(fallback);
                         out.push_str(&format!("[[{}]]", wiki));
                     }
+                    "inlineMath" => {
+                        let latex = item
+                            .get("props")
+                            .and_then(|p| p.get("latex"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim();
+                        if !latex.is_empty() {
+                            out.push_str(&format!("${}$", latex));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -572,6 +583,21 @@ pub fn export_markdown_directory(
                     "quote" => {
                         lines.push(format!("{}> {}", indent, inline_md));
                         lines.push(String::new());
+                    }
+                    "math" => {
+                        let latex = blk
+                            .content
+                            .get("props")
+                            .and_then(|p| p.get("latex"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(&blk.plain_text)
+                            .trim();
+                        if !latex.is_empty() {
+                            lines.push(format!("{}$$", indent));
+                            lines.push(latex.to_string());
+                            lines.push(format!("{}$$", indent));
+                            lines.push(String::new());
+                        }
                     }
                     _ => {
                         if !inline_md.trim().is_empty() {
@@ -1036,7 +1062,10 @@ pub fn import_markdown_files(
         }
     };
 
-    let md_opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES;
+    let md_opts = Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_TABLES
+        | Options::ENABLE_MATH;
 
     for p in &planned_pages {
         if p.body.trim().is_empty() {
@@ -1147,14 +1176,18 @@ pub fn import_markdown_files(
                         &mut resolved_mentions,
                     );
                     if cur_type.as_deref() == Some("paragraph") {
-                        finish_cur(
-                            &mut built,
-                            &mut cur_type,
-                            &mut cur_props,
-                            &mut cur_inline,
-                            &mut cur_plain,
-                            &mut cur_mentions,
-                        );
+                        if !cur_inline.is_empty() || !cur_plain.is_empty() {
+                            finish_cur(
+                                &mut built,
+                                &mut cur_type,
+                                &mut cur_props,
+                                &mut cur_inline,
+                                &mut cur_plain,
+                                &mut cur_mentions,
+                            );
+                        } else {
+                            cur_type = None;
+                        }
                     }
                 }
                 Event::Start(Tag::BlockQuote(_)) => {
@@ -1301,6 +1334,32 @@ pub fn import_markdown_files(
                     flush_text_buf(&mut text_buf, &st, &p.dir_path, &mut cur_inline, &mut cur_plain, &mut cur_mentions, &mut resolved_mentions);
                     cur_inline.push(json!({ "type": "text", "text": code_txt.as_ref(), "styles": { "code": true } }));
                     cur_plain.push_str(&code_txt);
+                }
+                Event::InlineMath(math_txt) => {
+                    let st = make_styles(bold, italic, strike);
+                    flush_text_buf(&mut text_buf, &st, &p.dir_path, &mut cur_inline, &mut cur_plain, &mut cur_mentions, &mut resolved_mentions);
+                    let latex = math_txt.trim();
+                    if !latex.is_empty() {
+                        cur_inline.push(json!({ "type": "inlineMath", "props": { "latex": latex } }));
+                        cur_plain.push_str(latex);
+                    }
+                }
+                Event::DisplayMath(math_txt) => {
+                    let st = make_styles(bold, italic, strike);
+                    flush_text_buf(&mut text_buf, &st, &p.dir_path, &mut cur_inline, &mut cur_plain, &mut cur_mentions, &mut resolved_mentions);
+                    if cur_type.as_deref() == Some("paragraph") && (!cur_inline.is_empty() || !cur_plain.is_empty()) {
+                        finish_cur(&mut built, &mut cur_type, &mut cur_props, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+                    }
+                    let latex = math_txt.trim();
+                    if !latex.is_empty() {
+                        built.push(BuiltBlock {
+                            block_type: "math".to_string(),
+                            props: json!({ "latex": latex }),
+                            inline: vec![],
+                            plain: latex.to_string(),
+                            mentions: vec![],
+                        });
+                    }
                 }
                 Event::Text(t) => {
                     if let Some((_, ref mut cap)) = in_image {
@@ -1475,6 +1534,17 @@ fn render_inline_pure(val: &Value, title_map: &HashMap<String, String>) -> Strin
                     .unwrap_or(fallback);
                 out.push_str(&format!("[[{}]]", label));
             }
+            "inlineMath" => {
+                let latex = item
+                    .get("props")
+                    .and_then(|p| p.get("latex"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if !latex.is_empty() {
+                    out.push_str(&format!("${}$", latex));
+                }
+            }
             _ => {}
         }
     }
@@ -1580,6 +1650,21 @@ pub fn render_page_to_markdown(conn: &Connection, bundle: &PageBundle) -> Result
                     lines.push(format!("{}> {}", indent, inline_md));
                     lines.push(String::new());
                 }
+                "math" => {
+                    let latex = blk
+                        .content
+                        .get("props")
+                        .and_then(|p| p.get("latex"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&blk.plain_text)
+                        .trim();
+                    if !latex.is_empty() {
+                        lines.push(format!("{}$$", indent));
+                        lines.push(latex.to_string());
+                        lines.push(format!("{}$$", indent));
+                        lines.push(String::new());
+                    }
+                }
                 _ => {
                     if !inline_md.trim().is_empty() {
                         lines.push(format!("{}{}", indent, inline_md));
@@ -1678,7 +1763,10 @@ pub fn parse_markdown_to_block_ops(
         }
     };
 
-    let md_opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES;
+    let md_opts = Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_TABLES
+        | Options::ENABLE_MATH;
     let parser = Parser::new_ext(markdown, md_opts);
 
     struct BuiltBlock {
@@ -1762,7 +1850,11 @@ pub fn parse_markdown_to_block_ops(
                 let st = make_styles(bold, italic, strike);
                 flush_text(&mut text_buf, &st, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
                 if cur_type.as_deref() == Some("paragraph") {
-                    finish_cur(&mut built, &mut cur_type, &mut cur_props, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+                    if !cur_inline.is_empty() || !cur_plain.is_empty() {
+                        finish_cur(&mut built, &mut cur_type, &mut cur_props, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+                    } else {
+                        cur_type = None;
+                    }
                 }
             }
             Event::Start(Tag::BlockQuote(_)) => {
@@ -1899,6 +1991,36 @@ pub fn parse_markdown_to_block_ops(
                     cur_plain.push_str(&code_txt);
                 }
             }
+            Event::InlineMath(math_txt) => {
+                if let Some((_, ref mut lbl)) = in_link {
+                    lbl.push_str(&math_txt);
+                } else {
+                    let st = make_styles(bold, italic, strike);
+                    flush_text(&mut text_buf, &st, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+                    let latex = math_txt.trim();
+                    if !latex.is_empty() {
+                        cur_inline.push(json!({ "type": "inlineMath", "props": { "latex": latex } }));
+                        cur_plain.push_str(latex);
+                    }
+                }
+            }
+            Event::DisplayMath(math_txt) => {
+                let st = make_styles(bold, italic, strike);
+                flush_text(&mut text_buf, &st, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+                if cur_type.as_deref() == Some("paragraph") && (!cur_inline.is_empty() || !cur_plain.is_empty()) {
+                    finish_cur(&mut built, &mut cur_type, &mut cur_props, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+                }
+                let latex = math_txt.trim();
+                if !latex.is_empty() {
+                    built.push(BuiltBlock {
+                        block_type: "math".to_string(),
+                        props: json!({ "latex": latex }),
+                        inline: vec![],
+                        plain: latex.to_string(),
+                        mentions: vec![],
+                    });
+                }
+            }
             Event::Text(t) => {
                 if let Some((_, ref mut cap)) = in_image {
                     cap.push_str(&t);
@@ -1936,4 +2058,69 @@ pub fn parse_markdown_to_block_ops(
         });
     }
     Ok(ops)
+}
+
+#[cfg(test)]
+mod math_tests {
+    use super::*;
+    use crate::db::open_app_state;
+    use crate::query_engine::load_page;
+
+    #[test]
+    fn markdown_latex_display_and_inline_roundtrip() {
+        let tmp = std::env::temp_dir().join(format!("kerno-math-test-{}", Uuid::now_v7()));
+        let state = open_app_state(&tmp, true).expect("open state");
+
+        let page_id = Uuid::now_v7().to_string();
+        let md = "质量能量关系 $E = mc^2$ 与积分公式：\n\n$$\n\\int_0^\\infty e^{-x^2} dx = \\frac{\\sqrt{\\pi}}{2}\n$$\n";
+
+        {
+            let mut conn = state.write_conn.lock().unwrap();
+            let mut clk = state.clock.lock().unwrap();
+            apply_ops(
+                &mut conn,
+                &mut clk,
+                &[MutationOp::UpsertBlock {
+                    id: page_id.clone(),
+                    parent_id: None,
+                    page_id: page_id.clone(),
+                    block_type: "page".to_string(),
+                    rank: "a0".to_string(),
+                    content: json!({ "title": "公式测试页", "icon": "icon:sigma" }),
+                    plain_text: "公式测试页".to_string(),
+                    mentions: vec![],
+                }],
+                false,
+            )
+            .unwrap();
+
+            let ops = parse_markdown_to_block_ops(&conn, &page_id, &page_id, md, None).unwrap();
+            assert_eq!(ops.len(), 2, "expected 1 paragraph with inlineMath + 1 math block");
+            apply_ops(&mut conn, &mut clk, &ops, false).unwrap();
+
+            let bundle = load_page(&conn, &page_id).unwrap();
+            assert!(bundle.blocks.iter().any(|b| b.block_type == "math"));
+            let para = bundle
+                .blocks
+                .iter()
+                .find(|b| b.block_type == "paragraph")
+                .expect("paragraph block");
+            let ic = para.content.get("inlineContent").and_then(|v| v.as_array()).unwrap();
+            assert!(
+                ic.iter()
+                    .any(|item| item.get("type").and_then(|v| v.as_str()) == Some("inlineMath")),
+                "expected inlineMath node in paragraph"
+            );
+
+            let rendered = render_page_to_markdown(&conn, &bundle).unwrap();
+            assert!(rendered.contains("$E = mc^2$"), "rendered={}", rendered);
+            assert!(
+                rendered.contains("$$\n\\int_0^\\infty e^{-x^2} dx = \\frac{\\sqrt{\\pi}}{2}\n$$"),
+                "rendered={}",
+                rendered
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
