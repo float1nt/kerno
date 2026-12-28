@@ -1,36 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import {
-  AlertCircle,
   ArrowLeft,
   ArrowRight,
-  ArrowUp,
-  Check,
-  ChevronDown,
-  ChevronRight,
-  Clock,
-  Copy,
-  Eye,
   FileSpreadsheet,
-  FolderOpen,
   FolderSync,
   GitCompare,
   History,
   ListChecks,
   Loader2,
-  MessageSquare,
-  PencilLine,
   Plus,
-  RotateCcw,
-  RotateCw,
-  Scissors,
-  Search,
   Settings,
   Sparkles,
-  Square,
   Tags,
-  Terminal,
-  Trash2,
   Wand2,
   X,
 } from 'lucide-react';
@@ -44,8 +26,9 @@ import { apiClient, isTauriRuntime } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { ICON_SIZE } from '../../styles/tokens';
 import { useWorkspaceStore } from '../../store/workspaceStore';
-import { BlockIcon } from '../icons/BlockIcon';
-import { AgentMarkdown } from './AgentMarkdown';
+import { AgentComposer } from './AgentComposer';
+import { AgentHistoryView } from './AgentHistoryView';
+import { AgentTurnCard } from './AgentTurnCard';
 import {
   applyStreamEventToState,
   beginLoadThread,
@@ -67,9 +50,7 @@ import {
 } from './agentSessionState';
 import {
   formatEffortLabel,
-  getProviderMonogram,
   getProviderVisualStatus,
-  ModelSelectorPopover,
   resolveEffectiveEffort,
   shortProviderName,
 } from './ModelSelectorPopover';
@@ -83,19 +64,6 @@ function loadDrawerWidth(): number {
   } catch {
     return 408;
   }
-}
-
-function formatRelativeTime(ts: number, locale: 'zh' | 'en'): string {
-  const diff = Math.max(0, Date.now() - ts);
-  const mins = Math.floor(diff / 60_000);
-  if (mins < 1) return locale === 'zh' ? '刚刚' : 'Just now';
-  if (mins < 60) return locale === 'zh' ? `${mins} 分钟前` : `${mins}m ago`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return locale === 'zh' ? `${hrs} 小时前` : `${hrs}h ago`;
-  const d = new Date(ts);
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  return `${mm}-${dd}`;
 }
 
 export function AgentDrawer() {
@@ -648,7 +616,6 @@ export function AgentDrawer() {
     if (!run.changes || run.changes.tx_ids.length === 0 || run.undone) return;
     setUndoingRunId(run.id);
     try {
-      // 撤销前先落盘当前编辑器草稿，避免未保存编辑被漏检或冲突覆盖
       await flushActiveEditor();
       const res = await apiClient.undoAgentRun(run.id, run.changes.tx_ids);
       let updatedThread: AgentThreadRuntime | null = null;
@@ -736,7 +703,6 @@ export function AgentDrawer() {
       style={{ width: drawerWidth, minWidth: 340 }}
       aria-label="AI 协作面板"
     >
-      {/* 左侧边缘隐形拖拽调宽热区 */}
       <div
         className={`agent-drawer-resizer ${resizing ? 'active' : ''}`}
         title={
@@ -753,7 +719,6 @@ export function AgentDrawer() {
         }}
       />
 
-      {/* 极简单行顶栏（含历史会话切换与新建对话） */}
       <header className="agent-drawer-header">
         <div className="agent-drawer-title">
           {historyOpen ? (
@@ -827,115 +792,21 @@ export function AgentDrawer() {
         </div>
       </header>
 
-      {/* 历史会话列表视图 */}
       {historyOpen ? (
-        <div className="agent-history-pane">
-          <div className="agent-history-toolbar">
-            <div className="agent-model-search">
-              <Search size={13} className="agent-model-search-ic" />
-              <input
-                type="text"
-                className="agent-model-search-input"
-                placeholder={locale === 'zh' ? '搜索历史对话标题或内容…' : 'Search conversations…'}
-                value={historyQuery}
-                onChange={(e) => setHistoryQuery(e.target.value)}
-              />
-              {historyQuery && (
-                <button
-                  type="button"
-                  className="agent-model-search-clear"
-                  onClick={() => setHistoryQuery('')}
-                >
-                  <X size={11} />
-                </button>
-              )}
-            </div>
-            <button
-              type="button"
-              className="agent-history-new-btn"
-              onClick={handleNewThread}
-            >
-              <Plus size={12} />
-              <span>{locale === 'zh' ? '新对话' : 'New'}</span>
-            </button>
-          </div>
-
-          <div className="agent-history-list">
-            {filteredThreads.length === 0 ? (
-              <div className="agent-history-empty">
-                <MessageSquare size={20} />
-                <span>
-                  {threads.length === 0
-                    ? locale === 'zh'
-                      ? '还没有历史对话记录，发起一次 AI 协作后会自动保存在本地 SQLite 中'
-                      : 'No conversation history yet'
-                    : locale === 'zh'
-                      ? '没有匹配的历史对话'
-                      : 'No matching conversations'}
-                </span>
-              </div>
-            ) : (
-              filteredThreads.map((th) => {
-                const isCurrent = th.id === sessionState.activeThreadId;
-                const isRunning = hasRunningJobInThread(sessionState, th.id);
-                return (
-                  <div
-                    key={th.id}
-                    className={`agent-history-item ${isCurrent ? 'active' : ''}`}
-                    onClick={() => void openThreadById(th.id)}
-                  >
-                    <div className="agent-history-item-top">
-                      <span className={`agent-mini-badge brand-${th.provider}`}>
-                        {getProviderMonogram(th.provider)}
-                      </span>
-                      <strong className="agent-history-item-title">{th.title}</strong>
-                      {isRunning ? (
-                        <span className="agent-session-pill">
-                          <span className="agent-session-dot" />
-                          <span>{locale === 'zh' ? '运行中' : 'Running'}</span>
-                        </span>
-                      ) : (
-                        <span className="agent-history-time">
-                          <Clock size={10} />
-                          {formatRelativeTime(th.updated_at, locale)}
-                        </span>
-                      )}
-                    </div>
-                    {th.last_preview && (
-                      <div className="agent-history-preview">{th.last_preview}</div>
-                    )}
-                    <div className="agent-history-item-foot">
-                      <span className="agent-history-meta-tag">
-                        {locale === 'zh' ? `${th.run_count} 轮` : `${th.run_count} turn(s)`}
-                      </span>
-                      {th.target_title && (
-                        <span className="agent-history-meta-tag page" title={th.target_title}>
-                          {th.target_title}
-                        </span>
-                      )}
-                      {!isRunning && (
-                        <button
-                          type="button"
-                          className="agent-history-del"
-                          title={locale === 'zh' ? '删除对话' : 'Delete conversation'}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleDeleteThread(th.id);
-                          }}
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
+        <AgentHistoryView
+          locale={locale}
+          threads={filteredThreads}
+          totalCount={threads.length}
+          activeThreadId={sessionState.activeThreadId}
+          query={historyQuery}
+          onChangeQuery={setHistoryQuery}
+          isThreadRunning={(tid) => hasRunningJobInThread(sessionState, tid)}
+          onSelectThread={(tid) => void openThreadById(tid)}
+          onDeleteThread={(tid) => void handleDeleteThread(tid)}
+          onNewThread={handleNewThread}
+        />
       ) : (
         <>
-          {/* 对话与变更流区 */}
           <div ref={feedRef} className="agent-feed">
             {activeRunningJob && activeRunningJob.threadId !== sessionState.activeThreadId && (
               <button
@@ -1010,427 +881,71 @@ export function AgentDrawer() {
             ) : (
               runs.map((run) => {
                 const ownerTid = sessionState.activeThreadId ?? '';
-                const toolsOpen = Boolean(expandedTools[run.id]);
-                const hasChanges = Boolean(run.changes && run.changes.tx_ids.length > 0);
-                const canInsertDraft =
-                  run.status !== 'running' &&
-                  run.text.trim().length > 0 &&
-                  activeType === 'page' &&
-                  (!hasChanges || run.mode === 'readonly');
-                const errorLines =
-                  run.errors.length > 0
-                    ? run.errors
-                    : run.status === 'error'
-                      ? run.stderrLines.slice(-4)
-                      : [];
-
                 return (
-                  <div key={run.id} className="agent-turn">
-                    {/* 用户指令气泡 */}
-                    <div className="agent-user-bubble">
-                      <div className="agent-user-prompt">{run.prompt}</div>
-                      {run.selectedText && (
-                        <div className="agent-user-quote">
-                          <Scissors size={10} />
-                          <span>{run.selectedText.slice(0, 72)}</span>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* 助手回复流 */}
-                    <div className="agent-assistant-turn">
-                      <div className="agent-assistant-meta">
-                        <span className={`agent-mini-badge brand-${run.provider}`}>
-                          {getProviderMonogram(run.provider)}
-                        </span>
-                        <span className="agent-assistant-engine">{run.providerLabel}</span>
-                        <span className="agent-meta-sep">·</span>
-                        <span>{run.modelLabel}</span>
-                        <span className="agent-meta-sep">·</span>
-                        <span>
-                          {run.mode === 'edit'
-                            ? locale === 'zh'
-                              ? '自动改库'
-                              : 'Edit'
-                            : locale === 'zh'
-                              ? '仅建议'
-                              : 'Read-only'}
-                        </span>
-                      </div>
-
-                      {run.tools.length > 0 && (
-                        <div className="agent-run-tools">
-                          <button
-                            type="button"
-                            className="agent-tools-toggle"
-                            onClick={() =>
-                              setExpandedTools((prev) => ({ ...prev, [run.id]: !prev[run.id] }))
-                            }
-                          >
-                            {toolsOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                            <Terminal size={11} />
-                            <span>
-                              {locale === 'zh'
-                                ? `已执行 ${run.tools.length} 步工具调用`
-                                : `${run.tools.length} tool call(s)`}
-                            </span>
-                          </button>
-                          {toolsOpen && (
-                            <div className="agent-tools-list">
-                              {run.tools.map((tLine, i) => (
-                                <div key={i} className="agent-tool-line">
-                                  <span className="agent-tool-idx">{i + 1}</span>
-                                  <span>{tLine}</span>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      <div className="agent-run-body">
-                        {run.text ? (
-                          <AgentMarkdown content={run.text} />
-                        ) : run.status === 'running' ? (
-                          <div className="agent-run-thinking">
-                            <span className="agent-thinking-pulse" />
-                            <span>
-                              {locale === 'zh'
-                                ? `${run.providerLabel} 正在思考与执行…`
-                                : `${run.providerLabel} is thinking…`}
-                            </span>
-                          </div>
-                        ) : run.status === 'cancelled' ? (
-                          <div className="agent-run-muted">
-                            {locale === 'zh' ? '已中止本次执行' : 'Cancelled'}
-                          </div>
-                        ) : null}
-
-                        {errorLines.length > 0 && (
-                          <div className="agent-run-error">{errorLines.join('\n')}</div>
-                        )}
-                      </div>
-
-                      {run.status !== 'running' && (
-                        <div className="agent-run-footer">
-                          <div className="agent-turn-actions">
-                            {run.text.trim() && (
-                              <button
-                                type="button"
-                                className="agent-turn-action-btn"
-                                onClick={() => void handleCopyReply(run)}
-                              >
-                                {copiedRunId === run.id ? <Check size={11} /> : <Copy size={11} />}
-                                <span>
-                                  {copiedRunId === run.id
-                                    ? locale === 'zh'
-                                      ? '已复制'
-                                      : 'Copied'
-                                    : locale === 'zh'
-                                      ? '复制'
-                                      : 'Copy'}
-                                </span>
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="agent-turn-action-btn"
-                              disabled={Boolean(activeRunningJob)}
-                              onClick={() => void handleRun(run.prompt)}
-                            >
-                              <RotateCw size={11} />
-                              <span>{locale === 'zh' ? '重试' : 'Retry'}</span>
-                            </button>
-                            {canInsertDraft && (
-                              <button
-                                type="button"
-                                className={`agent-turn-action-btn ${run.inserted ? 'done' : 'primary'}`}
-                                disabled={run.inserted || insertingRunId === run.id}
-                                onClick={() => void handleInsertDraft(ownerTid, run)}
-                              >
-                                {insertingRunId === run.id ? (
-                                  <Loader2 size={11} className="spin" />
-                                ) : run.inserted ? (
-                                  <Check size={11} />
-                                ) : (
-                                  <Plus size={11} />
-                                )}
-                                <span>
-                                  {run.inserted
-                                    ? locale === 'zh'
-                                      ? '已追加到正文'
-                                      : 'Inserted'
-                                    : locale === 'zh'
-                                      ? '追加到当前页'
-                                      : 'Append to page'}
-                                </span>
-                              </button>
-                            )}
-                          </div>
-
-                          {hasChanges && run.changes && (
-                            <div className="agent-changes-card">
-                              <div className="agent-changes-head">
-                                <span className="agent-changes-summary">
-                                  <span className="agent-changes-dot" />
-                                  {locale === 'zh'
-                                    ? `写入 ${run.changes.tx_ids.length} 个事务 · ${run.changes.op_count} 项操作`
-                                    : `${run.changes.tx_ids.length} tx · ${run.changes.op_count} ops`}
-                                </span>
-                                <button
-                                  type="button"
-                                  className={`agent-undo-btn ${run.undone ? 'done' : ''}`}
-                                  disabled={run.undone || undoingRunId === run.id}
-                                  onClick={() => void handleUndoRun(ownerTid, run)}
-                                >
-                                  {undoingRunId === run.id ? (
-                                    <Loader2 size={11} className="spin" />
-                                  ) : (
-                                    <RotateCcw size={11} />
-                                  )}
-                                  <span>
-                                    {run.undone
-                                      ? locale === 'zh'
-                                        ? '已回滚'
-                                        : 'Reverted'
-                                      : locale === 'zh'
-                                        ? '一键撤销'
-                                        : 'Undo Run'}
-                                  </span>
-                                </button>
-                              </div>
-                              {run.changes.affected_items.length > 0 && (
-                                <div className="agent-affected-list">
-                                  {run.changes.affected_items.map((item) => (
-                                    <button
-                                      key={item.id}
-                                      type="button"
-                                      className="agent-affected-pill"
-                                      onClick={() => void selectItem(item.id, item.item_type)}
-                                    >
-                                      <BlockIcon
-                                        icon={item.icon}
-                                        fallback={item.item_type}
-                                        size={12}
-                                      />
-                                      <span>{item.title}</span>
-                                    </button>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </div>
+                  <AgentTurnCard
+                    key={run.id}
+                    locale={locale}
+                    run={run}
+                    activeType={activeType}
+                    toolsOpen={Boolean(expandedTools[run.id])}
+                    copied={copiedRunId === run.id}
+                    undoing={undoingRunId === run.id}
+                    inserting={insertingRunId === run.id}
+                    disableRetry={Boolean(activeRunningJob)}
+                    onToggleTools={() =>
+                      setExpandedTools((prev) => ({ ...prev, [run.id]: !prev[run.id] }))
+                    }
+                    onCopy={() => void handleCopyReply(run)}
+                    onRetry={() => void handleRun(run.prompt)}
+                    onInsertDraft={() => void handleInsertDraft(ownerTid, run)}
+                    onUndoRun={() => void handleUndoRun(ownerTid, run)}
+                    onSelectAffectedItem={(id, itemType) => void selectItem(id, itemType)}
+                  />
                 );
               })
             )}
           </div>
 
-          {/* 底部悬浮一体化 Composer 卡片 */}
-          <div className="agent-composer-wrap">
-            {(resolvedStatus.tone === 'warn' || resolvedStatus.tone === 'error') && (
-              <div className={`agent-inline-alert is-${resolvedStatus.tone}`}>
-                <div className="agent-inline-alert-main">
-                  <AlertCircle size={13} />
-                  <span className="agent-inline-alert-text">
-                    {resolvedStatus.detail ||
-                      (locale === 'zh'
-                        ? '当前引擎尚未完成认证或不可用'
-                        : 'Selected CLI needs attention')}
-                  </span>
-                </div>
-                <div className="agent-inline-alert-actions">
-                  {resolvedProviderId !== 'agy' && resolvedProviderId !== 'custom' && (
-                    <button
-                      type="button"
-                      className="agent-inline-switch-btn primary"
-                      onClick={() => setSettingsOpen(true, 'ai')}
-                    >
-                      {locale === 'zh' ? '配置 API Key' : 'API Key'}
-                    </button>
-                  )}
-                  {readyFallback && (
-                    <button
-                      type="button"
-                      className="agent-inline-switch-btn"
-                      onClick={() => handleSelectModel(readyFallback.id, '')}
-                    >
-                      {locale === 'zh'
-                        ? `切到 ${shortProviderName(readyFallback.id, readyFallback.name)}`
-                        : `Use ${shortProviderName(readyFallback.id, readyFallback.name)}`}
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-
-            <div className="agent-composer-card">
-              <div className="agent-composer-context">
-                <span className="agent-ctx-pill" title={targetTitle}>
-                  <BlockIcon icon={targetIcon} fallback={activeType} size={12} />
-                  <span>{targetTitle}</span>
-                </span>
-
-                <button
-                  type="button"
-                  className={`agent-ctx-pill clickable ${boundCwd ? 'active' : ''}`}
-                  title={
-                    boundCwd
-                      ? `${locale === 'zh' ? '已绑定本地目录' : 'Working dir'}: ${boundCwd}`
-                      : locale === 'zh'
-                        ? '绑定本地代码/项目目录'
-                        : 'Bind local folder'
-                  }
-                  onClick={() => setShowCwdInput((v) => !v)}
-                >
-                  <FolderOpen size={11} />
-                  <span>
-                    {boundCwd
-                      ? boundCwd.split('/').filter(Boolean).pop() || boundCwd
-                      : locale === 'zh'
-                        ? '本地目录'
-                        : 'Folder'}
-                  </span>
-                </button>
-
-                {selectedText && (
-                  <span className="agent-ctx-pill active" title={selectedText}>
-                    <Scissors size={11} />
-                    <span>
-                      {locale === 'zh' ? '已选片段' : 'Selection'} ({selectedText.length})
-                    </span>
-                    <button
-                      type="button"
-                      className="agent-ctx-pill-x"
-                      onClick={() => setSelectedText('')}
-                    >
-                      <X size={10} />
-                    </button>
-                  </span>
-                )}
-              </div>
-
-              {showCwdInput && activeId && (
-                <div className="agent-cwd-editor">
-                  <input
-                    type="text"
-                    className="agent-cwd-input"
-                    placeholder="/Users/.../my-project"
-                    value={cwdDraft}
-                    onChange={(e) => setCwdDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        setAiWorkingDir(activeId, cwdDraft);
-                        setShowCwdInput(false);
-                      } else if (e.key === 'Escape') {
-                        setShowCwdInput(false);
-                      }
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="agent-cwd-save"
-                    onClick={() => {
-                      setAiWorkingDir(activeId, cwdDraft);
-                      setShowCwdInput(false);
-                    }}
-                  >
-                    <Check size={12} />
-                  </button>
-                </div>
-              )}
-
-              <textarea
-                ref={textareaRef}
-                className="agent-composer-textarea"
-                rows={2}
-                placeholder={
-                  locale === 'zh'
-                    ? '描述要做的修改或提问…（Enter 发送，Shift+Enter 换行）'
-                    : 'Ask or edit with your local AI… (Enter to send)'
-                }
-                value={prompt}
-                disabled={Boolean(activeRunningJob)}
-                onChange={(e) => setPrompt(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    void handleRun();
-                  }
-                }}
-              />
-
-              <div className="agent-composer-bar">
-                <ModelSelectorPopover
-                  providers={providers}
-                  activeProviderId={resolvedProviderId}
-                  activeModelId={aiModel}
-                  activeEffort={aiEffort}
-                  probeResults={aiProbeResults}
-                  probingProvider={probingProvider}
-                  disabled={Boolean(activeRunningJob)}
-                  onSelect={handleSelectModel}
-                  onChangeEffort={setAiEffort}
-                  onProbe={handleProbe}
-                  onRescan={loadProviders}
-                  onOpenSettings={() => setSettingsOpen(true, 'ai')}
-                />
-
-                <div className="agent-composer-right">
-                  <button
-                    type="button"
-                    className={`agent-mode-pill ${aiMode === 'edit' ? 'is-edit' : 'is-readonly'}`}
-                    disabled={Boolean(activeRunningJob)}
-                    title={
-                      aiMode === 'edit'
-                        ? locale === 'zh'
-                          ? '当前：自动改库（完成后支持一键撤销），点击切换为仅建议'
-                          : 'Auto Edit (1-click undo). Click for Read-only'
-                        : locale === 'zh'
-                          ? '当前：仅只读建议，点击切换为自动改库'
-                          : 'Read-only advice. Click for Auto Edit'
-                    }
-                    onClick={() => setAiMode(aiMode === 'edit' ? 'readonly' : 'edit')}
-                  >
-                    {aiMode === 'edit' ? <PencilLine size={11} /> : <Eye size={11} />}
-                    <span>
-                      {aiMode === 'edit'
-                        ? locale === 'zh'
-                          ? '自动改库'
-                          : 'Edit'
-                        : locale === 'zh'
-                          ? '仅建议'
-                          : 'Read'}
-                    </span>
-                  </button>
-
-                  {activeRunningJob ? (
-                    <button
-                      type="button"
-                      className="agent-stop-circle"
-                      title={locale === 'zh' ? '停止执行' : 'Stop'}
-                      onClick={() => void handleCancel()}
-                    >
-                      <Square size={10} />
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="agent-send-circle"
-                      disabled={!prompt.trim()}
-                      title={locale === 'zh' ? '发送 (Enter)' : 'Send (Enter)'}
-                      onClick={() => void handleRun()}
-                    >
-                      <ArrowUp size={14} />
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
+          <AgentComposer
+            locale={locale}
+            textareaRef={textareaRef}
+            activeId={activeId}
+            activeType={activeType}
+            targetTitle={targetTitle}
+            targetIcon={targetIcon}
+            boundCwd={boundCwd}
+            showCwdInput={showCwdInput}
+            cwdDraft={cwdDraft}
+            selectedText={selectedText}
+            prompt={prompt}
+            isBusy={Boolean(activeRunningJob)}
+            aiMode={aiMode}
+            providers={providers}
+            resolvedProviderId={resolvedProviderId}
+            resolvedStatus={resolvedStatus}
+            readyFallback={readyFallback}
+            aiModel={aiModel}
+            aiEffort={aiEffort}
+            probeResults={aiProbeResults}
+            probingProvider={probingProvider}
+            onToggleCwdInput={() => setShowCwdInput((v) => !v)}
+            onChangeCwdDraft={setCwdDraft}
+            onSaveCwd={() => {
+              if (activeId) setAiWorkingDir(activeId, cwdDraft);
+              setShowCwdInput(false);
+            }}
+            onCloseCwdInput={() => setShowCwdInput(false)}
+            onClearSelectedText={() => setSelectedText('')}
+            onChangePrompt={setPrompt}
+            onSelectModel={handleSelectModel}
+            onChangeEffort={setAiEffort}
+            onProbe={handleProbe}
+            onRescan={loadProviders}
+            onOpenSettings={() => setSettingsOpen(true, 'ai')}
+            onToggleMode={() => setAiMode(aiMode === 'edit' ? 'readonly' : 'edit')}
+            onSend={() => void handleRun()}
+            onCancel={() => void handleCancel()}
+          />
         </>
       )}
     </aside>
