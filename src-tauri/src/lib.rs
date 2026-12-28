@@ -1,3 +1,4 @@
+#[path = "agent/mod.rs"]
 mod agent_runner;
 mod assets;
 pub mod cli;
