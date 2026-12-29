@@ -1,10 +1,13 @@
 use anyhow::{anyhow, Result};
+use base64::Engine as _;
 use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::Path;
 
-use crate::fts::build_fts_match_query;
+use crate::fts::{build_fts_match_query, tokenize_for_fts};
 use crate::models::{
     BacklinkItem, BlockRow, DatabaseRowOption, NavItem, PageBundle, ParentDbInfo, SearchHit,
     TrashItem,
@@ -278,12 +281,196 @@ pub fn get_database_row_options(
     }
 }
 
-pub fn export_workspace_json(conn: &Connection) -> Result<Value> {
+fn collect_referenced_asset_names(blocks: &[BlockRow]) -> Vec<String> {
+    let mut names = HashSet::new();
+    for b in blocks {
+        let serialized = b.content.to_string();
+        let mut rest = serialized.as_str();
+        while let Some(pos) = rest.find("/api/assets/") {
+            let after = &rest[pos + "/api/assets/".len()..];
+            let end = after
+                .find(|c: char| matches!(c, '"' | '\'' | ')' | ' ' | '\\' | '\n' | '\r' | '<' | '>'))
+                .unwrap_or(after.len());
+            let candidate = &after[..end];
+            if !candidate.is_empty()
+                && !candidate.contains('/')
+                && !candidate.contains('\\')
+                && !candidate.contains("..")
+            {
+                names.insert(candidate.to_string());
+            }
+            rest = &after[end..];
+        }
+    }
+    let mut out: Vec<String> = names.into_iter().collect();
+    out.sort();
+    out
+}
+
+pub fn export_workspace_json(conn: &Connection, assets_dir: Option<&Path>) -> Result<Value> {
     let blocks: Vec<BlockRow> = {
-        let mut stmt = conn.prepare("SELECT * FROM blocks WHERE deleted_at IS NULL ORDER BY rank ASC")?;
+        let mut stmt =
+            conn.prepare("SELECT * FROM blocks WHERE deleted_at IS NULL ORDER BY seq ASC")?;
         let mapped = stmt.query_map([], parse_block_row)?;
         mapped.collect::<std::result::Result<Vec<_>, _>>()?
     };
+
+    let surviving_ids: HashSet<String> = blocks.iter().map(|b| b.id.clone()).collect();
+
+    let property_defs: Vec<Value> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, db_id, name, prop_type, config, rank, updated_at, hlc
+             FROM property_defs ORDER BY db_id ASC, rank ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let cfg_raw: String = r.get(4)?;
+            let cfg: Value = serde_json::from_str(&cfg_raw).unwrap_or_else(|_| json!({}));
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "db_id": r.get::<_, String>(1)?,
+                "name": r.get::<_, String>(2)?,
+                "prop_type": r.get::<_, String>(3)?,
+                "config": cfg,
+                "rank": r.get::<_, String>(5)?,
+                "updated_at": r.get::<_, i64>(6)?,
+                "hlc": r.get::<_, String>(7)?,
+            }))
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|v| {
+                v.get("db_id")
+                    .and_then(|x| x.as_str())
+                    .map(|id| surviving_ids.contains(id))
+                    .unwrap_or(false)
+            })
+            .collect()
+    };
+
+    let database_views: Vec<Value> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, db_id, name, view_type, config, rank, updated_at, hlc
+             FROM database_views ORDER BY db_id ASC, rank ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let cfg_raw: String = r.get(4)?;
+            let cfg: Value = serde_json::from_str(&cfg_raw).unwrap_or_else(|_| json!({}));
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "db_id": r.get::<_, String>(1)?,
+                "name": r.get::<_, String>(2)?,
+                "view_type": r.get::<_, String>(3)?,
+                "config": cfg,
+                "rank": r.get::<_, String>(5)?,
+                "updated_at": r.get::<_, i64>(6)?,
+                "hlc": r.get::<_, String>(7)?,
+            }))
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|v| {
+                v.get("db_id")
+                    .and_then(|x| x.as_str())
+                    .map(|id| surviving_ids.contains(id))
+                    .unwrap_or(false)
+            })
+            .collect()
+    };
+
+    let prop_def_ids: HashSet<String> = property_defs
+        .iter()
+        .filter_map(|v| v.get("id").and_then(|x| x.as_str()).map(|s| s.to_string()))
+        .collect();
+
+    let property_values: Vec<Value> = {
+        let mut stmt = conn.prepare(
+            "SELECT block_id, db_id, prop_id, item_key, val_text, val_num, val_date_end, hlc
+             FROM property_values ORDER BY db_id ASC, block_id ASC, prop_id ASC, item_key ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(json!({
+                "block_id": r.get::<_, String>(0)?,
+                "db_id": r.get::<_, String>(1)?,
+                "prop_id": r.get::<_, String>(2)?,
+                "item_key": r.get::<_, String>(3)?,
+                "val_text": r.get::<_, Option<String>>(4)?,
+                "val_num": r.get::<_, Option<f64>>(5)?,
+                "val_date_end": r.get::<_, Option<f64>>(6)?,
+                "hlc": r.get::<_, String>(7)?,
+            }))
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|v| {
+                let bid_ok = v
+                    .get("block_id")
+                    .and_then(|x| x.as_str())
+                    .map(|id| surviving_ids.contains(id))
+                    .unwrap_or(false);
+                let db_ok = v
+                    .get("db_id")
+                    .and_then(|x| x.as_str())
+                    .map(|id| surviving_ids.contains(id))
+                    .unwrap_or(false);
+                let pid_ok = v
+                    .get("prop_id")
+                    .and_then(|x| x.as_str())
+                    .map(|id| prop_def_ids.contains(id))
+                    .unwrap_or(false);
+                bid_ok && db_ok && pid_ok
+            })
+            .collect()
+    };
+
+    let block_links: Vec<Value> = {
+        let mut stmt = conn.prepare(
+            "SELECT source_id, target_id, link_type, prop_id, rank
+             FROM block_links ORDER BY source_id ASC, prop_id ASC, rank ASC, target_id ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(json!({
+                "source_id": r.get::<_, String>(0)?,
+                "target_id": r.get::<_, String>(1)?,
+                "link_type": r.get::<_, String>(2)?,
+                "prop_id": r.get::<_, String>(3)?,
+                "rank": r.get::<_, String>(4)?,
+            }))
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|v| {
+                let s_ok = v
+                    .get("source_id")
+                    .and_then(|x| x.as_str())
+                    .map(|id| surviving_ids.contains(id))
+                    .unwrap_or(false);
+                let t_ok = v
+                    .get("target_id")
+                    .and_then(|x| x.as_str())
+                    .map(|id| surviving_ids.contains(id))
+                    .unwrap_or(false);
+                s_ok && t_ok
+            })
+            .collect()
+    };
+
+    let mut exported_assets: Vec<Value> = Vec::new();
+    if let Some(dir) = assets_dir {
+        for fname in collect_referenced_asset_names(&blocks) {
+            let abs = dir.join(&fname);
+            if let Ok(meta) = fs::metadata(&abs) {
+                if meta.is_file() && meta.len() <= 20 * 1024 * 1024 {
+                    if let Ok(bytes) = fs::read(&abs) {
+                        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+                        exported_assets.push(json!({
+                            "filename": fname,
+                            "data_base64": b64,
+                        }));
+                    }
+                }
+            }
+        }
+    }
 
     let mut by_parent: HashMap<String, Vec<&BlockRow>> = HashMap::new();
     for b in &blocks {
@@ -367,9 +554,296 @@ pub fn export_workspace_json(conn: &Connection) -> Result<Value> {
 
     Ok(json!({
         "exported_at": Utc::now().to_rfc3339(),
+        "schema_version": 2,
+        "scope": {
+            "includes_trash": false,
+            "includes_op_log": false,
+            "includes_assets": assets_dir.is_some(),
+        },
         "markdown_files": markdown_files,
         "json_backup": {
+            "schema_version": 2,
             "blocks": blocks,
+            "property_defs": property_defs,
+            "property_values": property_values,
+            "database_views": database_views,
+            "block_links": block_links,
+            "assets": exported_assets,
         }
+    }))
+}
+
+/// 从完整 JSON 备份原子恢复工作区（支持空工作区或覆盖恢复：块树、FTS5 索引、字段定义、属性值、视图、关联与附件）
+pub fn restore_workspace_json(
+    conn: &mut Connection,
+    assets_dir: &Path,
+    backup_root: &Value,
+) -> Result<Value> {
+    let payload = backup_root.get("json_backup").unwrap_or(backup_root);
+    let raw_blocks = payload
+        .get("blocks")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| anyhow!("无效的备份文件：缺少 blocks 数组"))?;
+
+    let raw_prop_defs = payload
+        .get("property_defs")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let raw_prop_vals = payload
+        .get("property_values")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let raw_views = payload
+        .get("database_views")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let raw_links = payload
+        .get("block_links")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let raw_assets = payload
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    // 拓扑排序：先插入父块再插入子块，满足 blocks(parent_id) 外键约束
+    let block_id_set: HashSet<String> = raw_blocks
+        .iter()
+        .filter_map(|b| b.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+        .collect();
+    let mut inserted_ids: HashSet<String> = HashSet::new();
+    let mut ordered_blocks: Vec<&Value> = Vec::with_capacity(raw_blocks.len());
+    let mut remaining: Vec<&Value> = raw_blocks.iter().collect();
+
+    while !remaining.is_empty() {
+        let mut next_remaining = Vec::new();
+        let mut progressed = false;
+        for b in remaining {
+            let id = b.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let pid = b.get("parent_id").and_then(|v| v.as_str());
+            let parent_ready = match pid {
+                None => true,
+                Some(p) if !block_id_set.contains(p) => true,
+                Some(p) => inserted_ids.contains(p),
+            };
+            if parent_ready {
+                if !id.is_empty() {
+                    inserted_ids.insert(id.to_string());
+                }
+                ordered_blocks.push(b);
+                progressed = true;
+            } else {
+                next_remaining.push(b);
+            }
+        }
+        if !progressed {
+            // 兜底：若存在异常孤环，仍按原序写入
+            ordered_blocks.extend(next_remaining);
+            break;
+        }
+        remaining = next_remaining;
+    }
+
+    let now_ms = Utc::now().timestamp_millis();
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+    tx.execute_batch(
+        "DELETE FROM property_values;
+         DELETE FROM block_links;
+         DELETE FROM database_views;
+         DELETE FROM property_defs;
+         DELETE FROM blocks_fts;
+         DELETE FROM blocks;",
+    )?;
+
+    let mut restored_blocks = 0usize;
+    for b in &ordered_blocks {
+        let id = b
+            .get("id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("备份块缺少 id"))?;
+        let raw_parent = b.get("parent_id").and_then(|v| v.as_str());
+        let parent_id = raw_parent.filter(|p| block_id_set.contains(*p));
+        let page_id = b.get("page_id").and_then(|v| v.as_str()).unwrap_or(id);
+        let block_type = b
+            .get("type")
+            .or_else(|| b.get("block_type"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("paragraph");
+        let rank = b.get("rank").and_then(|v| v.as_str()).unwrap_or("a0");
+        let content_str = match b.get("content") {
+            Some(Value::String(s)) => s.clone(),
+            Some(v) => serde_json::to_string(v)?,
+            None => "{}".to_string(),
+        };
+        let plain_text = b.get("plain_text").and_then(|v| v.as_str()).unwrap_or("");
+        let created_at = b.get("created_at").and_then(|v| v.as_i64()).unwrap_or(now_ms);
+        let updated_at = b.get("updated_at").and_then(|v| v.as_i64()).unwrap_or(now_ms);
+        let hlc = b.get("hlc").and_then(|v| v.as_str()).unwrap_or("0000000000000-0000-restore");
+        let deleted_at = b.get("deleted_at").and_then(|v| v.as_i64());
+        let trashed_by = b.get("trashed_by").and_then(|v| v.as_str());
+
+        tx.execute(
+            "INSERT INTO blocks (id, parent_id, page_id, type, rank, content, plain_text, created_at, updated_at, hlc, deleted_at, trashed_by)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                id,
+                parent_id,
+                page_id,
+                block_type,
+                rank,
+                content_str,
+                plain_text,
+                created_at,
+                updated_at,
+                hlc,
+                deleted_at,
+                trashed_by
+            ],
+        )?;
+        let seq: i64 = tx.query_row("SELECT seq FROM blocks WHERE id = ?1", params![id], |r| r.get(0))?;
+        if deleted_at.is_none() {
+            let tokenized = tokenize_for_fts(plain_text);
+            tx.execute(
+                "INSERT INTO blocks_fts (rowid, tokenized_text) VALUES (?1, ?2)",
+                params![seq, tokenized],
+            )?;
+        }
+        restored_blocks += 1;
+    }
+
+    let mut restored_prop_defs = 0usize;
+    let mut valid_prop_defs: HashSet<String> = HashSet::new();
+    for pd in &raw_prop_defs {
+        let Some(id) = pd.get("id").and_then(|v| v.as_str()) else { continue };
+        let Some(db_id) = pd.get("db_id").and_then(|v| v.as_str()) else { continue };
+        if !block_id_set.contains(db_id) {
+            continue;
+        }
+        let name = pd.get("name").and_then(|v| v.as_str()).unwrap_or("未命名列");
+        let prop_type = pd
+            .get("prop_type")
+            .or_else(|| pd.get("type"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("text");
+        let config_str = match pd.get("config") {
+            Some(Value::String(s)) => s.clone(),
+            Some(v) => serde_json::to_string(v)?,
+            None => "{}".to_string(),
+        };
+        let rank = pd.get("rank").and_then(|v| v.as_str()).unwrap_or("a0");
+        let updated_at = pd.get("updated_at").and_then(|v| v.as_i64()).unwrap_or(now_ms);
+        let hlc = pd.get("hlc").and_then(|v| v.as_str()).unwrap_or("0000000000000-0000-restore");
+        tx.execute(
+            "INSERT INTO property_defs (id, db_id, name, prop_type, config, rank, updated_at, hlc)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![id, db_id, name, prop_type, config_str, rank, updated_at, hlc],
+        )?;
+        valid_prop_defs.insert(id.to_string());
+        restored_prop_defs += 1;
+    }
+
+    let mut restored_views = 0usize;
+    for vw in &raw_views {
+        let Some(id) = vw.get("id").and_then(|v| v.as_str()) else { continue };
+        let Some(db_id) = vw.get("db_id").and_then(|v| v.as_str()) else { continue };
+        if !block_id_set.contains(db_id) {
+            continue;
+        }
+        let name = vw.get("name").and_then(|v| v.as_str()).unwrap_or("默认视图");
+        let view_type = vw
+            .get("view_type")
+            .or_else(|| vw.get("type"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("table");
+        let config_str = match vw.get("config") {
+            Some(Value::String(s)) => s.clone(),
+            Some(v) => serde_json::to_string(v)?,
+            None => "{}".to_string(),
+        };
+        let rank = vw.get("rank").and_then(|v| v.as_str()).unwrap_or("a0");
+        let updated_at = vw.get("updated_at").and_then(|v| v.as_i64()).unwrap_or(now_ms);
+        let hlc = vw.get("hlc").and_then(|v| v.as_str()).unwrap_or("0000000000000-0000-restore");
+        tx.execute(
+            "INSERT INTO database_views (id, db_id, name, view_type, config, rank, updated_at, hlc)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![id, db_id, name, view_type, config_str, rank, updated_at, hlc],
+        )?;
+        restored_views += 1;
+    }
+
+    let mut restored_prop_vals = 0usize;
+    for pv in &raw_prop_vals {
+        let Some(block_id) = pv.get("block_id").and_then(|v| v.as_str()) else { continue };
+        let Some(db_id) = pv.get("db_id").and_then(|v| v.as_str()) else { continue };
+        let Some(prop_id) = pv.get("prop_id").and_then(|v| v.as_str()) else { continue };
+        if !block_id_set.contains(block_id)
+            || !block_id_set.contains(db_id)
+            || !valid_prop_defs.contains(prop_id)
+        {
+            continue;
+        }
+        let item_key = pv.get("item_key").and_then(|v| v.as_str()).unwrap_or("");
+        let val_text = pv.get("val_text").and_then(|v| v.as_str());
+        let val_num = pv.get("val_num").and_then(|v| v.as_f64());
+        let val_date_end = pv.get("val_date_end").and_then(|v| v.as_f64());
+        let hlc = pv.get("hlc").and_then(|v| v.as_str()).unwrap_or("0000000000000-0000-restore");
+        tx.execute(
+            "INSERT INTO property_values (block_id, db_id, prop_id, item_key, val_text, val_num, val_date_end, hlc)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![block_id, db_id, prop_id, item_key, val_text, val_num, val_date_end, hlc],
+        )?;
+        restored_prop_vals += 1;
+    }
+
+    let mut restored_links = 0usize;
+    for lk in &raw_links {
+        let Some(source_id) = lk.get("source_id").and_then(|v| v.as_str()) else { continue };
+        let Some(target_id) = lk.get("target_id").and_then(|v| v.as_str()) else { continue };
+        if !block_id_set.contains(source_id) || !block_id_set.contains(target_id) {
+            continue;
+        }
+        let link_type = lk.get("link_type").and_then(|v| v.as_str()).unwrap_or("mention");
+        let prop_id = lk.get("prop_id").and_then(|v| v.as_str()).unwrap_or("");
+        let rank = lk.get("rank").and_then(|v| v.as_str()).unwrap_or("");
+        tx.execute(
+            "INSERT OR REPLACE INTO block_links (source_id, target_id, link_type, prop_id, rank)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![source_id, target_id, link_type, prop_id, rank],
+        )?;
+        restored_links += 1;
+    }
+
+    tx.commit()?;
+
+    // 恢复附件文件
+    let mut restored_assets = 0usize;
+    if !raw_assets.is_empty() {
+        fs::create_dir_all(assets_dir)?;
+        for a in &raw_assets {
+            let Some(fname) = a.get("filename").and_then(|v| v.as_str()) else { continue };
+            let Some(b64) = a.get("data_base64").and_then(|v| v.as_str()) else { continue };
+            if fname.is_empty() || fname.contains('/') || fname.contains('\\') || fname.contains("..") {
+                continue;
+            }
+            if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
+                fs::write(assets_dir.join(fname), bytes)?;
+                restored_assets += 1;
+            }
+        }
+    }
+
+    Ok(json!({
+        "blocks": restored_blocks,
+        "property_defs": restored_prop_defs,
+        "property_values": restored_prop_vals,
+        "database_views": restored_views,
+        "block_links": restored_links,
+        "assets": restored_assets,
     }))
 }

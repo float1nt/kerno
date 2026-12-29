@@ -3,6 +3,7 @@ import {
   Activity,
   Check,
   Copy,
+  Download,
   Eye,
   EyeOff,
   FolderUp,
@@ -68,6 +69,7 @@ export function SettingsModal() {
   const setAiProbeResult = useWorkspaceStore((s) => s.setAiProbeResult);
   const showToast = useWorkspaceStore((s) => s.showToast);
   const flushActiveEditor = useWorkspaceStore((s) => s.flushActiveEditor);
+  const initWorkspace = useWorkspaceStore((s) => s.init);
   const { locale, t } = useI18n();
 
   const [info, setInfo] = useState<WorkspaceInfo | null>(null);
@@ -260,6 +262,36 @@ export function SettingsModal() {
       }
     } catch (err) {
       showToast(t.toastExportFailed(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleRestoreJson = async () => {
+    const confirmed = window.confirm(
+      locale === 'zh'
+        ? '从 JSON 备份恢复将覆盖当前工作区的全部页面、数据库与属性数据，确认继续吗？'
+        : 'Restoring from a JSON backup will replace all current pages, databases, and properties. Continue?',
+    );
+    if (!confirmed) return;
+    setExporting(true);
+    try {
+      const summary = await apiClient.restoreWorkspaceJson();
+      if (summary) {
+        await initWorkspace();
+        await loadInfo();
+        showToast(
+          locale === 'zh'
+            ? `恢复完成：${summary.blocks} 个块、${summary.property_values} 条属性值、${summary.database_views} 个视图、${summary.assets} 个附件`
+            : `Restored ${summary.blocks} blocks, ${summary.property_values} values, ${summary.database_views} views, ${summary.assets} assets`,
+        );
+      }
+    } catch (err) {
+      showToast(
+        locale === 'zh'
+          ? `恢复失败：${err instanceof Error ? err.message : String(err)}`
+          : `Restore failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
     } finally {
       setExporting(false);
     }
@@ -917,15 +949,26 @@ export function SettingsModal() {
                     </div>
                     <div className="settings-meta-row">
                       <span>{t.exportJsonTitle}</span>
-                      <button
-                        type="button"
-                        className="subtle-btn"
-                        disabled={exporting}
-                        onClick={() => void handleExportJson()}
-                      >
-                        <Upload size={ICON_SIZE.sm} />
-                        {locale === 'zh' ? '导出' : 'Export'}
-                      </button>
+                      <div className="gc-actions">
+                        <button
+                          type="button"
+                          className="subtle-btn"
+                          disabled={exporting}
+                          onClick={() => void handleExportJson()}
+                        >
+                          <Upload size={ICON_SIZE.sm} />
+                          {locale === 'zh' ? '导出' : 'Export'}
+                        </button>
+                        <button
+                          type="button"
+                          className="subtle-btn"
+                          disabled={exporting}
+                          onClick={() => void handleRestoreJson()}
+                        >
+                          <Download size={ICON_SIZE.sm} />
+                          {locale === 'zh' ? '恢复' : 'Restore'}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </div>

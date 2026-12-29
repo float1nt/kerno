@@ -29,7 +29,7 @@ use crate::query_compiler::{execute_board_view_query, execute_two_stage_view_que
 use crate::query_engine::{
     export_workspace_json as run_export_json, get_database_row_options as query_db_options,
     get_nav_tree as query_nav_tree, get_trash as query_trash, load_page as query_load_page,
-    search_fts,
+    restore_workspace_json as run_restore_json, search_fts,
 };
 
 #[tauri::command]
@@ -116,7 +116,32 @@ pub fn get_trash(state: State<'_, AppState>) -> Result<Vec<TrashItem>, String> {
 #[tauri::command]
 pub fn export_workspace_json(state: State<'_, AppState>) -> Result<Value, String> {
     let conn = state.read_conn.lock().map_err(|e| e.to_string())?;
-    run_export_json(&conn).map_err(|e| e.to_string())
+    run_export_json(&conn, Some(&state.assets_dir)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn restore_workspace_json(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+) -> Result<Option<Value>, String> {
+    let default_dir = resolve_user_downloads_dir(&state.exports_dir);
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .set_parent(&window)
+        .set_directory(&default_dir)
+        .set_title("选择工作区 JSON 备份文件")
+        .add_filter("JSON Backup", &["json"])
+        .pick_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    let raw = std::fs::read_to_string(file.path()).map_err(|e| e.to_string())?;
+    let parsed: Value = serde_json::from_str(&raw).map_err(|e| format!("JSON 解析失败: {}", e))?;
+    let mut conn = state.write_conn.lock().map_err(|e| e.to_string())?;
+    let summary = run_restore_json(&mut conn, &state.assets_dir, &parsed)
+        .map_err(|e| e.to_string())?;
+    state.record_local_op_seq(&conn);
+    Ok(Some(summary))
 }
 
 #[tauri::command]

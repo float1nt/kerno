@@ -1317,4 +1317,295 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn full_json_backup_restore_to_empty_workspace_and_workspace_md_row_bodies() {
+        let (src_state, src_dir) = make_temp_state(false);
+        let (dst_state, dst_dir) = make_temp_state(false);
+
+        let db_id = Uuid::now_v7().to_string();
+        let ref_db_id = Uuid::now_v7().to_string();
+        let prop_budget = Uuid::now_v7().to_string();
+        let prop_rel = Uuid::now_v7().to_string();
+        let view_board = Uuid::now_v7().to_string();
+        let row_main = Uuid::now_v7().to_string();
+        let row_ref = Uuid::now_v7().to_string();
+        let row_body = Uuid::now_v7().to_string();
+        let img_blk = Uuid::now_v7().to_string();
+
+        // 写入一个真实附件
+        let asset_bytes = b"fake-png-binary-payload-12345";
+        fs::write(src_state.assets_dir.join("arch.png"), asset_bytes).unwrap();
+
+        let backup_json = {
+            let mut conn = src_state.write_conn.lock().unwrap();
+            let mut clk = src_state.clock.lock().unwrap();
+            apply_ops(
+                &mut conn,
+                &mut clk,
+                &[
+                    MutationOp::UpsertBlock {
+                        id: db_id.clone(),
+                        parent_id: None,
+                        page_id: db_id.clone(),
+                        block_type: "database".into(),
+                        rank: "a0".into(),
+                        content: json!({ "title": "项目台账", "icon": "icon:database" }),
+                        plain_text: "项目台账".into(),
+                        mentions: vec![],
+                    },
+                    MutationOp::UpsertBlock {
+                        id: ref_db_id.clone(),
+                        parent_id: None,
+                        page_id: ref_db_id.clone(),
+                        block_type: "database".into(),
+                        rank: "a1".into(),
+                        content: json!({ "title": "客户库", "icon": "icon:database" }),
+                        plain_text: "客户库".into(),
+                        mentions: vec![],
+                    },
+                    MutationOp::UpsertPropertyDef {
+                        id: prop_budget.clone(),
+                        db_id: db_id.clone(),
+                        name: "预算".into(),
+                        prop_type: "number".into(),
+                        rank: "a0".into(),
+                        config: json!({}),
+                    },
+                    MutationOp::UpsertPropertyDef {
+                        id: prop_rel.clone(),
+                        db_id: db_id.clone(),
+                        name: "关联客户".into(),
+                        prop_type: "relation".into(),
+                        rank: "a1".into(),
+                        config: json!({ "target_db_id": ref_db_id }),
+                    },
+                    MutationOp::UpsertView {
+                        id: view_board.clone(),
+                        db_id: db_id.clone(),
+                        name: "看板视图".into(),
+                        view_type: "board".into(),
+                        rank: "a0".into(),
+                        config: json!({ "group_prop_id": prop_budget }),
+                    },
+                    MutationOp::UpsertBlock {
+                        id: row_ref.clone(),
+                        parent_id: Some(ref_db_id.clone()),
+                        page_id: row_ref.clone(),
+                        block_type: "page".into(),
+                        rank: "a0".into(),
+                        content: json!({ "title": "重点客户Alpha", "icon": "icon:file-text" }),
+                        plain_text: "重点客户Alpha".into(),
+                        mentions: vec![],
+                    },
+                    MutationOp::UpsertBlock {
+                        id: row_main.clone(),
+                        parent_id: Some(db_id.clone()),
+                        page_id: row_main.clone(),
+                        block_type: "page".into(),
+                        rank: "a0".into(),
+                        content: json!({ "title": "核心交付项", "icon": "icon:file-text" }),
+                        plain_text: "核心交付项".into(),
+                        mentions: vec![],
+                    },
+                    MutationOp::UpsertBlock {
+                        id: row_body.clone(),
+                        parent_id: Some(row_main.clone()),
+                        page_id: row_main.clone(),
+                        block_type: "paragraph".into(),
+                        rank: "a0".into(),
+                        content: json!({ "inlineContent": [{ "type": "text", "text": "独立行正文详述XYZ" }] }),
+                        plain_text: "独立行正文详述XYZ".into(),
+                        mentions: vec![],
+                    },
+                    MutationOp::UpsertBlock {
+                        id: img_blk.clone(),
+                        parent_id: Some(row_main.clone()),
+                        page_id: row_main.clone(),
+                        block_type: "image".into(),
+                        rank: "a1".into(),
+                        content: json!({ "props": { "url": "/api/assets/arch.png", "caption": "架构图" } }),
+                        plain_text: "架构图".into(),
+                        mentions: vec![],
+                    },
+                    MutationOp::SetPropertyValue {
+                        block_id: row_main.clone(),
+                        db_id: db_id.clone(),
+                        prop_id: prop_budget.clone(),
+                        value: PropertyValueInput::Number(42000.0),
+                    },
+                    MutationOp::SetRelationLinks {
+                        source_id: row_main.clone(),
+                        prop_id: prop_rel.clone(),
+                        targets: vec![RelationTargetInput {
+                            target_id: row_ref.clone(),
+                            rank: "a0".into(),
+                        }],
+                    },
+                ],
+                true,
+            )
+            .unwrap();
+
+            // 校验工作区 Markdown 导出同样保留数据库行正文与附件
+            let md_exp =
+                export_markdown_directory(&conn, &src_state.assets_dir, &src_state.exports_dir)
+                    .unwrap();
+            let row_doc_path = Path::new(&md_exp.export_dir)
+                .join("项目台账")
+                .join("核心交付项.md");
+            assert!(row_doc_path.exists());
+            let row_doc_md = fs::read_to_string(&row_doc_path).unwrap();
+            assert!(row_doc_md.contains("独立行正文详述XYZ"));
+            assert!(row_doc_md.contains("预算: \"42000\""));
+            assert!(md_exp.asset_count >= 1);
+
+            crate::query_engine::export_workspace_json(&conn, Some(&src_state.assets_dir)).unwrap()
+        };
+
+        // 在全新空工作区恢复并逐项比对
+        {
+            let mut dst_conn = dst_state.write_conn.lock().unwrap();
+            let restored = crate::query_engine::restore_workspace_json(
+                &mut dst_conn,
+                &dst_state.assets_dir,
+                &backup_json,
+            )
+            .unwrap();
+            assert!(restored["blocks"].as_u64().unwrap() >= 6);
+            assert_eq!(restored["property_defs"].as_u64().unwrap(), 2);
+            assert_eq!(restored["property_values"].as_u64().unwrap(), 1);
+            assert_eq!(restored["database_views"].as_u64().unwrap(), 1);
+            assert_eq!(restored["block_links"].as_u64().unwrap(), 1);
+            assert_eq!(restored["assets"].as_u64().unwrap(), 1);
+
+            let q = execute_two_stage_view_query(
+                &dst_conn,
+                &ViewQuerySpec {
+                    db_id: db_id.clone(),
+                    filter: None,
+                    sorts: vec![],
+                    limit: 50,
+                    offset: 0,
+                },
+            )
+            .unwrap();
+            assert_eq!(q.property_defs.len(), 2);
+            assert_eq!(q.views.len(), 1);
+            assert_eq!(q.views[0].name, "看板视图");
+            assert_eq!(q.rows.len(), 1);
+            assert_eq!(
+                q.rows[0].properties.get(&prop_budget).unwrap().num,
+                Some(42000.0)
+            );
+            assert_eq!(
+                q.rows[0].properties.get(&prop_rel).unwrap().relations[0].target_title,
+                "重点客户Alpha"
+            );
+
+            let bundle = crate::query_engine::load_page(&dst_conn, &row_main).unwrap();
+            assert!(bundle.blocks.iter().any(|b| b.plain_text.contains("独立行正文详述XYZ")));
+            assert_eq!(
+                crate::query_engine::search_fts(&dst_conn, "独立行正文详述XYZ", 10)
+                    .unwrap()
+                    .len(),
+                1
+            );
+            assert_eq!(
+                fs::read(dst_state.assets_dir.join("arch.png")).unwrap(),
+                asset_bytes
+            );
+        }
+
+        let _ = fs::remove_dir_all(&src_dir);
+        let _ = fs::remove_dir_all(&dst_dir);
+    }
+
+    #[test]
+    fn large_database_export_does_not_truncate_at_10000_rows() {
+        let (state, dir) = make_temp_state(false);
+        {
+            let mut conn = state.write_conn.lock().unwrap();
+            let db_id = Uuid::now_v7().to_string();
+            let now = chrono::Utc::now().timestamp_millis();
+            let tx = conn.transaction().unwrap();
+            tx.execute(
+                "INSERT INTO blocks (id, parent_id, page_id, type, rank, content, plain_text, created_at, updated_at, hlc)
+                 VALUES (?1, NULL, ?1, 'database', 'a0', '{\"title\":\"超大型表\"}', '超大型表', ?2, ?2, 'h0')",
+                rusqlite::params![db_id, now],
+            )
+            .unwrap();
+            {
+                let mut ins = tx
+                    .prepare(
+                        "INSERT INTO blocks (id, parent_id, page_id, type, rank, content, plain_text, created_at, updated_at, hlc)
+                         VALUES (?1, ?2, ?1, 'page', ?3, ?4, ?5, ?6, ?6, 'h1')",
+                    )
+                    .unwrap();
+                for i in 0..10_001usize {
+                    let rid = format!("r_{:05}", i);
+                    let rk = format!("r{:05}", i);
+                    let title = format!("记录{:05}", i);
+                    let content = format!("{{\"title\":\"{}\"}}", title);
+                    ins.execute(rusqlite::params![rid, db_id, rk, content, title, now])
+                        .unwrap();
+                }
+            }
+            tx.commit().unwrap();
+
+            let exp = export_database_directory_to(
+                &conn,
+                &db_id,
+                &state.assets_dir,
+                &state.exports_dir,
+            )
+            .unwrap();
+            assert_eq!(exp.page_count, 10_001);
+            let csv = fs::read_to_string(Path::new(&exp.export_dir).join("超大型表.csv")).unwrap();
+            let data_rows = csv.lines().count().saturating_sub(1);
+            assert_eq!(data_rows, 10_001);
+            assert!(csv.contains("记录10000"));
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn markdown_import_preserves_tables_links_and_details_toggle_titles() {
+        let (state, dir) = make_temp_state(false);
+        {
+            let mut conn = state.write_conn.lock().unwrap();
+            let mut clk = state.clock.lock().unwrap();
+            let sample_md = "# 富文本导入回归\n\n访问 [Kerno 官网](https://kerno.example.com/docs) 查看说明。\n\n<details><summary>展开架构细节</summary>\n\n折叠内部正文内容\n\n</details>\n\n| 模块 | 状态 |\n| --- | --- |\n| 引擎 | 就绪 |\n";
+            let imp = import_markdown_files(
+                &mut conn,
+                &mut clk,
+                &state.assets_dir,
+                &[MarkdownImportFile {
+                    path: "rich.md".into(),
+                    content: sample_md.into(),
+                }],
+                &[],
+            )
+            .unwrap();
+            assert_eq!(imp.imported_pages, 1);
+            assert!(imp.imported_blocks >= 4);
+
+            let nav = crate::query_engine::get_nav_tree(&conn).unwrap();
+            let page_id = &nav[0].id;
+            let bundle = crate::query_engine::load_page(&conn, page_id).unwrap();
+            assert!(bundle.blocks.iter().any(|b| b.block_type == "table"));
+            assert!(bundle
+                .blocks
+                .iter()
+                .any(|b| b.block_type == "toggle" && b.plain_text == "展开架构细节"));
+
+            let rendered = crate::markdown_io::render_page_to_markdown(&conn, &bundle).unwrap();
+            assert!(rendered.contains("[Kerno 官网](https://kerno.example.com/docs)"));
+            assert!(rendered.contains("展开架构细节"));
+            assert!(rendered.contains("折叠内部正文内容"));
+            assert!(rendered.contains("| 模块 | 状态 |"));
+            assert!(rendered.contains("| 引擎 | 就绪 |"));
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

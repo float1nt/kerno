@@ -138,6 +138,20 @@ export const apiClient = {
     return requestJson('/api/export');
   },
 
+  restoreWorkspaceJson(): Promise<{
+    blocks: number;
+    property_defs: number;
+    property_values: number;
+    database_views: number;
+    block_links: number;
+    assets: number;
+  } | null> {
+    if (isTauriRuntime()) {
+      return invoke('restore_workspace_json');
+    }
+    return Promise.reject(new Error('Restore from JSON backup is only supported in desktop app'));
+  },
+
   saveTextExport(
     defaultName: string,
     extension: string,

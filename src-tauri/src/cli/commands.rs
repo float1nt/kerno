@@ -1385,6 +1385,6 @@ pub fn cmd_export_md(state: &CliState, out_dir: Option<PathBuf>, as_json: bool) 
 }
 
 pub fn cmd_export_json(state: &CliState) -> CliResult<String> {
-    let payload = export_workspace_json(&state.conn)?;
+    let payload = export_workspace_json(&state.conn, Some(&state.assets_dir))?;
     to_json_pretty(&payload)
 }

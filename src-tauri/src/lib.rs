@@ -230,6 +230,7 @@ pub fn run() {
             commands::search_blocks,
             commands::get_trash,
             commands::export_workspace_json,
+            commands::restore_workspace_json,
             commands::save_text_export,
             commands::export_markdown_directory,
             commands::export_database_markdown,

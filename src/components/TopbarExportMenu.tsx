@@ -174,21 +174,51 @@ export function TopbarExportMenu() {
     setBusy(true);
     try {
       await flushActiveEditor();
-      const res = await apiClient.queryDatabaseView({
+      // 分批拉取数据库全部记录，杜绝超过 10,000 条时静默截断
+      const PAGE_SIZE = 2000;
+      const first = await apiClient.queryDatabaseView({
         db_id: activeId,
         sorts: [],
-        limit: 10000,
+        limit: PAGE_SIZE,
         offset: 0,
       });
+      const allRows: HydratedRow[] = [...first.rows];
+      const seenIds = new Set(allRows.map((r) => r.block.id));
+      let offset = allRows.length;
+      while (allRows.length < first.total) {
+        const batch = await apiClient.queryDatabaseView({
+          db_id: activeId,
+          sorts: [],
+          limit: PAGE_SIZE,
+          offset,
+        });
+        if (batch.rows.length === 0) break;
+        offset += batch.rows.length;
+        for (const r of batch.rows) {
+          if (!seenIds.has(r.block.id)) {
+            seenIds.add(r.block.id);
+            allRows.push(r);
+          }
+        }
+      }
+      if (allRows.length !== first.total) {
+        showToast(
+          locale === 'zh'
+            ? `导出中断：预期 ${first.total} 条，实际仅读取 ${allRows.length} 条`
+            : `Incomplete export: expected ${first.total} rows, got ${allRows.length}`,
+        );
+        return;
+      }
+
       const nav = navItems.find((n) => n.id === activeId);
       const dbTitle = nav?.title || t.untitledDb;
       const stem = sanitizeFileStem(dbTitle, 'kerno-database');
-      const headers = [locale === 'zh' ? '标题' : 'Title', ...res.property_defs.map((p) => p.name)];
+      const headers = [locale === 'zh' ? '标题' : 'Title', ...first.property_defs.map((p) => p.name)];
 
-      const rowsData = res.rows.map((row) => {
+      const rowsData = allRows.map((row) => {
         const meta = row.block.content as { title?: string };
         const rowTitle = meta.title || row.block.plain_text || t.untitled;
-        return [rowTitle, ...res.property_defs.map((p) => formatPropertyCell(row, p))];
+        return [rowTitle, ...first.property_defs.map((p) => formatPropertyCell(row, p))];
       });
 
       if (format === 'csv') {

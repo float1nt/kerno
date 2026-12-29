@@ -13,7 +13,7 @@ use crate::assets::save_asset;
 use crate::hlc::HlcClock;
 use crate::models::{
     BlockRow, MarkdownExportResult, MarkdownImportAsset, MarkdownImportFile, MarkdownImportResult,
-    MutationOp, PageBundle, SelectOption, ViewQuerySpec,
+    MutationOp, PageBundle, SelectOption, ViewQueryResult, ViewQuerySpec,
 };
 use crate::mutation_engine::apply_ops;
 use crate::query_compiler::{execute_two_stage_view_query, parse_block_row};
@@ -109,6 +109,88 @@ fn relative_posix_path(from_dir: &Path, to_file: &Path) -> String {
     } else {
         format!("./{}", joined)
     }
+}
+
+/// 分批拉取数据库全部行，杜绝 10,000 条静默截断，并在结束时核对总数与唯一 ID
+fn query_all_database_rows(conn: &Connection, db_id: &str) -> Result<ViewQueryResult> {
+    const PAGE_SIZE: usize = 2_000;
+    let first = execute_two_stage_view_query(
+        conn,
+        &ViewQuerySpec {
+            db_id: db_id.to_string(),
+            filter: None,
+            sorts: vec![],
+            limit: PAGE_SIZE,
+            offset: 0,
+        },
+    )?;
+    let expected_total = first.total.max(0) as usize;
+    let mut all_rows = first.rows;
+    let mut seen_ids: HashSet<String> = all_rows.iter().map(|r| r.block.id.clone()).collect();
+    let mut offset = all_rows.len();
+
+    while all_rows.len() < expected_total {
+        let batch = execute_two_stage_view_query(
+            conn,
+            &ViewQuerySpec {
+                db_id: db_id.to_string(),
+                filter: None,
+                sorts: vec![],
+                limit: PAGE_SIZE,
+                offset,
+            },
+        )?;
+        if batch.rows.is_empty() {
+            break;
+        }
+        offset += batch.rows.len();
+        for r in batch.rows {
+            if seen_ids.insert(r.block.id.clone()) {
+                all_rows.push(r);
+            }
+        }
+    }
+
+    if all_rows.len() != expected_total {
+        return Err(anyhow!(
+            "数据库（{}）导出校验失败：预期 {} 条记录，实际读取 {} 条（已中止不完整导出）",
+            db_id,
+            expected_total,
+            all_rows.len()
+        ));
+    }
+
+    Ok(ViewQueryResult {
+        db: first.db,
+        property_defs: first.property_defs,
+        views: first.views,
+        rows: all_rows,
+        total: first.total,
+        query_ms: first.query_ms,
+    })
+}
+
+/// 解析 HTML 片段中的 `<details><summary>标题</summary>` 折叠标题；
+/// 返回 `Some(Some(title))` 表示命中折叠标题，`Some(None)` 表示纯 `</details>`/`<details>` 控制标签，
+/// `None` 表示普通未知 HTML（需要保留原文以免丢字）。
+fn parse_details_html_tag(raw_html: &str) -> Option<Option<String>> {
+    let trimmed = raw_html.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if let (Some(s_start), Some(s_end)) = (lower.find("<summary>"), lower.find("</summary>")) {
+        if s_end > s_start + "<summary>".len() {
+            let title = trimmed[s_start + "<summary>".len()..s_end].trim().to_string();
+            return Some(Some(title));
+        }
+    }
+    if lower == "<details>"
+        || lower == "<details open>"
+        || lower == "</details>"
+        || lower == "</summary>"
+        || (lower.starts_with("<details ") && lower.ends_with('>'))
+    {
+        return Some(None);
+    }
+    None
 }
 
 // ============================================================
@@ -296,16 +378,7 @@ pub fn export_markdown_directory(
 
         if node.block_type == "database" {
             db_count += 1;
-            let view_res = execute_two_stage_view_query(
-                conn,
-                &ViewQuerySpec {
-                    db_id: node.id.clone(),
-                    filter: None,
-                    sorts: vec![],
-                    limit: 10_000,
-                    offset: 0,
-                },
-            )?;
+            let view_res = query_all_database_rows(conn, &node.id)?;
             let mut headers = vec!["标题".to_string()];
             for p in &view_res.property_defs {
                 headers.push(p.name.clone());
@@ -318,6 +391,15 @@ pub fn export_markdown_directory(
                     v.to_string()
                 }
             };
+            let esc_yaml = |v: &str| v.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', " ");
+
+            let db_dir_rel = rel_file.trim_end_matches(".md").to_string();
+            let db_dir_abs = assert_inside_root(&export_root, &export_root.join(&db_dir_rel))?;
+            fs::create_dir_all(&db_dir_abs)?;
+            let db_dir_name = db_dir_abs
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&db_dir_rel);
 
             let mut md_lines = vec![
                 "---".to_string(),
@@ -333,10 +415,32 @@ pub fn export_markdown_directory(
                 format!("| {} |", headers.iter().map(|_| "---").collect::<Vec<_>>().join(" | ")),
             ];
             let mut csv_lines = vec![headers.iter().map(|h| esc_csv(h)).collect::<Vec<_>>().join(",")];
+            let mut used_row_stems: HashSet<String> = HashSet::new();
 
             for row in &view_res.rows {
                 let row_title = get_title(&row.block);
-                let mut cells = vec![row_title];
+                let fallback: String = row.block.id.chars().take(8).collect();
+                let stem_base = sanitize_filename(&row_title, &fallback);
+                let mut stem = stem_base.clone();
+                let mut dup_idx = 2;
+                while used_row_stems.contains(&stem.to_lowercase()) {
+                    stem = format!("{}-{}", stem_base, dup_idx);
+                    dup_idx += 1;
+                }
+                used_row_stems.insert(stem.to_lowercase());
+
+                let row_rel = format!("{}/{}.md", db_dir_rel, stem);
+                let row_abs = assert_inside_root(&export_root, &export_root.join(&row_rel))?;
+
+                let mut csv_cells = vec![row_title.clone()];
+                let mut md_cells = vec![format!("[{}](./{}/{}.md)", esc_md(&row_title), db_dir_name, stem)];
+                let mut frontmatter = vec![
+                    "---".to_string(),
+                    format!("id: {}", row.block.id),
+                    format!("title: \"{}\"", esc_yaml(&row_title)),
+                    format!("database: \"{}\"", esc_yaml(&title)),
+                ];
+
                 for p in &view_res.property_defs {
                     let val = if let Some(c) = row.properties.get(&p.id) {
                         let opts: Vec<SelectOption> = p
@@ -391,13 +495,41 @@ pub fn export_markdown_directory(
                     } else {
                         String::new()
                     };
-                    cells.push(val);
+                    if !val.trim().is_empty() {
+                        frontmatter.push(format!("{}: \"{}\"", esc_yaml(&p.name), esc_yaml(&val)));
+                    }
+                    csv_cells.push(val.clone());
+                    md_cells.push(esc_md(&val));
                 }
-                md_lines.push(format!(
-                    "| {} |",
-                    cells.iter().map(|v| esc_md(v)).collect::<Vec<_>>().join(" | ")
-                ));
-                csv_lines.push(cells.iter().map(|v| esc_csv(v)).collect::<Vec<_>>().join(","));
+
+                frontmatter.push(format!("updated_at: {}", format_iso(row.block.updated_at)));
+                frontmatter.push("---".to_string());
+
+                let mut row_lines = frontmatter;
+                row_lines.push(String::new());
+                row_lines.push(format!("# {}", row_title));
+                row_lines.push(String::new());
+                render_blocks_md(
+                    &row.block.id,
+                    0,
+                    &row_abs,
+                    &by_parent,
+                    &block_by_id,
+                    &node_wiki_target,
+                    &get_title,
+                    &mut copy_asset_and_rel,
+                    &mut row_lines,
+                )?;
+                let mut row_text = row_lines.join("\n");
+                while row_text.contains("\n\n\n") {
+                    row_text = row_text.replace("\n\n\n", "\n\n");
+                }
+                fs::write(&row_abs, row_text)?;
+                exported_files.push(row_rel);
+                page_count += 1;
+
+                md_lines.push(format!("| {} |", md_cells.join(" | ")));
+                csv_lines.push(csv_cells.iter().map(|v| esc_csv(v)).collect::<Vec<_>>().join(","));
             }
 
             fs::write(&abs_path, format!("{}\n", md_lines.join("\n")))?;
@@ -405,7 +537,7 @@ pub fn export_markdown_directory(
 
             let csv_rel = rel_file.trim_end_matches(".md").to_string() + ".csv";
             let csv_abs = assert_inside_root(&export_root, &export_root.join(&csv_rel))?;
-            fs::write(&csv_abs, format!("{}\n", csv_lines.join("\n")))?;
+            fs::write(&csv_abs, format!("\u{FEFF}{}\n", csv_lines.join("\n")))?;
             exported_files.push(csv_rel);
             continue;
         }
@@ -1084,16 +1216,7 @@ pub fn export_database_directory_to(
     let export_assets_dir = export_root.join("assets");
     fs::create_dir_all(&export_root)?;
 
-    let view_res = execute_two_stage_view_query(
-        conn,
-        &ViewQuerySpec {
-            db_id: db_id.to_string(),
-            filter: None,
-            sorts: vec![],
-            limit: 10_000,
-            offset: 0,
-        },
-    )?;
+    let view_res = query_all_database_rows(conn, db_id)?;
 
     let mut node_wiki_target: HashMap<String, String> = HashMap::new();
     for b in &all_blocks {
@@ -1724,7 +1847,7 @@ pub fn import_markdown_files(
         struct BuiltBlock {
             block_type: String,
             props: Value,
-            inline: Vec<Value>,
+            inline: Value,
             plain: String,
             mentions: Vec<String>,
         }
@@ -1743,6 +1866,13 @@ pub fn import_markdown_files(
         let mut in_list_ordered: Vec<bool> = Vec::new();
         let mut in_code_block = false;
         let mut in_image: Option<(String, String)> = None;
+        let mut in_link: Option<(String, String)> = None;
+        let mut table_rows: Option<Vec<Vec<Vec<Value>>>> = None;
+        let mut cur_table_row: Option<Vec<Vec<Value>>> = None;
+        let mut in_table_cell = false;
+        let mut table_plain_rows: Vec<String> = Vec::new();
+        let mut cur_table_plain_cells: Vec<String> = Vec::new();
+        let mut table_mentions: HashSet<String> = HashSet::new();
 
         let make_styles = |b: bool, i: bool, s: bool| -> Value {
             let mut m = serde_json::Map::new();
@@ -1768,7 +1898,7 @@ pub fn import_markdown_files(
                 built.push(BuiltBlock {
                     block_type: bt,
                     props: std::mem::replace(cur_props, json!({})),
-                    inline: std::mem::take(cur_inline),
+                    inline: Value::Array(std::mem::take(cur_inline)),
                     plain: std::mem::take(cur_plain),
                     mentions: cur_mentions.drain().collect(),
                 });
@@ -1777,6 +1907,107 @@ pub fn import_markdown_files(
 
         for event in parser {
             match event {
+                Event::Start(Tag::Table(_)) => {
+                    let st = make_styles(bold, italic, strike);
+                    flush_text_buf(
+                        &mut text_buf,
+                        &st,
+                        &p.dir_path,
+                        &mut cur_inline,
+                        &mut cur_plain,
+                        &mut cur_mentions,
+                        &mut resolved_mentions,
+                    );
+                    finish_cur(
+                        &mut built,
+                        &mut cur_type,
+                        &mut cur_props,
+                        &mut cur_inline,
+                        &mut cur_plain,
+                        &mut cur_mentions,
+                    );
+                    table_rows = Some(Vec::new());
+                    table_plain_rows.clear();
+                    table_mentions.clear();
+                }
+                Event::End(TagEnd::Table) => {
+                    if let Some(rows) = table_rows.take() {
+                        let col_count = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+                        if !rows.is_empty() && col_count > 0 {
+                            let normalized_rows: Vec<Value> = rows
+                                .into_iter()
+                                .map(|mut r| {
+                                    while r.len() < col_count {
+                                        r.push(vec![]);
+                                    }
+                                    json!({ "cells": r })
+                                })
+                                .collect();
+                            built.push(BuiltBlock {
+                                block_type: "table".to_string(),
+                                props: json!({}),
+                                inline: json!({
+                                    "type": "tableContent",
+                                    "rows": normalized_rows,
+                                }),
+                                plain: table_plain_rows.join("\n"),
+                                mentions: table_mentions.drain().collect(),
+                            });
+                        }
+                    }
+                    table_plain_rows.clear();
+                    cur_table_row = None;
+                    cur_table_plain_cells.clear();
+                    in_table_cell = false;
+                }
+                Event::Start(Tag::TableHead) | Event::Start(Tag::TableRow) => {
+                    if table_rows.is_some() {
+                        cur_table_row = Some(Vec::new());
+                        cur_table_plain_cells.clear();
+                    }
+                }
+                Event::End(TagEnd::TableHead) | Event::End(TagEnd::TableRow) => {
+                    if let (Some(ref mut all_rows), Some(row)) = (&mut table_rows, cur_table_row.take()) {
+                        if !row.is_empty() {
+                            all_rows.push(row);
+                            table_plain_rows.push(cur_table_plain_cells.join(" | "));
+                        }
+                    }
+                    cur_table_plain_cells.clear();
+                }
+                Event::Start(Tag::TableCell) => {
+                    if table_rows.is_some() {
+                        in_table_cell = true;
+                        cur_inline.clear();
+                        cur_plain.clear();
+                        cur_mentions.clear();
+                        text_buf.clear();
+                    }
+                }
+                Event::End(TagEnd::TableCell) => {
+                    if in_table_cell {
+                        let st = make_styles(bold, italic, strike);
+                        flush_text_buf(
+                            &mut text_buf,
+                            &st,
+                            &p.dir_path,
+                            &mut cur_inline,
+                            &mut cur_plain,
+                            &mut cur_mentions,
+                            &mut resolved_mentions,
+                        );
+                        let cell_inline = std::mem::take(&mut cur_inline);
+                        let cell_plain = std::mem::take(&mut cur_plain);
+                        for m in cur_mentions.drain() {
+                            table_mentions.insert(m);
+                        }
+                        if let Some(ref mut row) = cur_table_row {
+                            row.push(cell_inline);
+                            cur_table_plain_cells.push(cell_plain);
+                        }
+                        in_table_cell = false;
+                    }
+                }
                 Event::Start(Tag::Heading { level, .. }) => {
                     let lvl = match level {
                         HeadingLevel::H1 => 1,
@@ -1946,13 +2177,37 @@ pub fn import_markdown_files(
                         built.push(BuiltBlock {
                             block_type: "image".to_string(),
                             props: json!({ "url": url, "caption": caption }),
-                            inline: vec![],
+                            inline: json!([]),
                             plain: caption,
                             mentions: vec![],
                         });
                         if cur_type.as_deref() == Some("paragraph") && cur_inline.is_empty() && text_buf.is_empty() {
                             cur_type = None;
                         }
+                    }
+                }
+                Event::Start(Tag::Link { dest_url, .. }) => {
+                    let st = make_styles(bold, italic, strike);
+                    flush_text_buf(
+                        &mut text_buf,
+                        &st,
+                        &p.dir_path,
+                        &mut cur_inline,
+                        &mut cur_plain,
+                        &mut cur_mentions,
+                        &mut resolved_mentions,
+                    );
+                    in_link = Some((resolve_asset(&dest_url, &p.dir_path), String::new()));
+                }
+                Event::End(TagEnd::Link) => {
+                    if let Some((href, label)) = in_link.take() {
+                        let display = if label.is_empty() { href.clone() } else { label };
+                        cur_inline.push(json!({
+                            "type": "link",
+                            "href": href,
+                            "content": [{ "type": "text", "text": display, "styles": make_styles(bold, italic, strike) }]
+                        }));
+                        cur_plain.push_str(&display);
                     }
                 }
                 Event::Start(Tag::Strong) => {
@@ -1986,18 +2241,26 @@ pub fn import_markdown_files(
                     strike = false;
                 }
                 Event::Code(code_txt) => {
-                    let st = make_styles(bold, italic, strike);
-                    flush_text_buf(&mut text_buf, &st, &p.dir_path, &mut cur_inline, &mut cur_plain, &mut cur_mentions, &mut resolved_mentions);
-                    cur_inline.push(json!({ "type": "text", "text": code_txt.as_ref(), "styles": { "code": true } }));
-                    cur_plain.push_str(&code_txt);
+                    if let Some((_, ref mut lbl)) = in_link {
+                        lbl.push_str(&code_txt);
+                    } else {
+                        let st = make_styles(bold, italic, strike);
+                        flush_text_buf(&mut text_buf, &st, &p.dir_path, &mut cur_inline, &mut cur_plain, &mut cur_mentions, &mut resolved_mentions);
+                        cur_inline.push(json!({ "type": "text", "text": code_txt.as_ref(), "styles": { "code": true } }));
+                        cur_plain.push_str(&code_txt);
+                    }
                 }
                 Event::InlineMath(math_txt) => {
-                    let st = make_styles(bold, italic, strike);
-                    flush_text_buf(&mut text_buf, &st, &p.dir_path, &mut cur_inline, &mut cur_plain, &mut cur_mentions, &mut resolved_mentions);
-                    let latex = math_txt.trim();
-                    if !latex.is_empty() {
-                        cur_inline.push(json!({ "type": "inlineMath", "props": { "latex": latex } }));
-                        cur_plain.push_str(latex);
+                    if let Some((_, ref mut lbl)) = in_link {
+                        lbl.push_str(&math_txt);
+                    } else {
+                        let st = make_styles(bold, italic, strike);
+                        flush_text_buf(&mut text_buf, &st, &p.dir_path, &mut cur_inline, &mut cur_plain, &mut cur_mentions, &mut resolved_mentions);
+                        let latex = math_txt.trim();
+                        if !latex.is_empty() {
+                            cur_inline.push(json!({ "type": "inlineMath", "props": { "latex": latex } }));
+                            cur_plain.push_str(latex);
+                        }
                     }
                 }
                 Event::DisplayMath(math_txt) => {
@@ -2011,17 +2274,50 @@ pub fn import_markdown_files(
                         built.push(BuiltBlock {
                             block_type: "math".to_string(),
                             props: json!({ "latex": latex }),
-                            inline: vec![],
+                            inline: json!([]),
                             plain: latex.to_string(),
                             mentions: vec![],
                         });
                     }
                 }
+                Event::Html(html_txt) | Event::InlineHtml(html_txt) => {
+                    let trimmed = html_txt.trim();
+                    if !trimmed.is_empty() {
+                        match parse_details_html_tag(trimmed) {
+                            Some(Some(summary_title)) => {
+                                let st = make_styles(bold, italic, strike);
+                                flush_text_buf(&mut text_buf, &st, &p.dir_path, &mut cur_inline, &mut cur_plain, &mut cur_mentions, &mut resolved_mentions);
+                                finish_cur(&mut built, &mut cur_type, &mut cur_props, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+                                built.push(BuiltBlock {
+                                    block_type: "toggle".to_string(),
+                                    props: json!({ "collapsed": false }),
+                                    inline: json!([{ "type": "text", "text": summary_title, "styles": {} }]),
+                                    plain: summary_title,
+                                    mentions: vec![],
+                                });
+                            }
+                            Some(None) => {}
+                            None => {
+                                if cur_type.is_none() && !in_table_cell {
+                                    built.push(BuiltBlock {
+                                        block_type: "paragraph".to_string(),
+                                        props: json!({}),
+                                        inline: json!([{ "type": "text", "text": trimmed, "styles": {} }]),
+                                        plain: trimmed.to_string(),
+                                        mentions: vec![],
+                                    });
+                                } else {
+                                    text_buf.push_str(trimmed);
+                                }
+                            }
+                        }
+                    }
+                }
                 Event::Text(t) => {
                     if let Some((_, ref mut cap)) = in_image {
                         cap.push_str(&t);
-                    } else if in_code_block {
-                        text_buf.push_str(&t);
+                    } else if let Some((_, ref mut lbl)) = in_link {
+                        lbl.push_str(&t);
                     } else {
                         text_buf.push_str(&t);
                     }
@@ -2849,6 +3145,39 @@ pub fn parse_markdown_to_block_ops(
                         plain: latex.to_string(),
                         mentions: vec![],
                     });
+                }
+            }
+            Event::Html(html_txt) | Event::InlineHtml(html_txt) => {
+                let trimmed = html_txt.trim();
+                if !trimmed.is_empty() {
+                    match parse_details_html_tag(trimmed) {
+                        Some(Some(summary_title)) => {
+                            let st = make_styles(bold, italic, strike);
+                            flush_text(&mut text_buf, &st, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+                            finish_cur(&mut built, &mut cur_type, &mut cur_props, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+                            built.push(BuiltBlock {
+                                block_type: "toggle".to_string(),
+                                props: json!({ "collapsed": false }),
+                                inline: json!([{ "type": "text", "text": summary_title, "styles": {} }]),
+                                plain: summary_title,
+                                mentions: vec![],
+                            });
+                        }
+                        Some(None) => {}
+                        None => {
+                            if cur_type.is_none() && !in_table_cell {
+                                built.push(BuiltBlock {
+                                    block_type: "paragraph".to_string(),
+                                    props: json!({}),
+                                    inline: json!([{ "type": "text", "text": trimmed, "styles": {} }]),
+                                    plain: trimmed.to_string(),
+                                    mentions: vec![],
+                                });
+                            } else {
+                                text_buf.push_str(trimmed);
+                            }
+                        }
+                    }
                 }
             }
             Event::Text(t) => {
