@@ -9,15 +9,12 @@ import {
   Columns2,
   Maximize2,
   Minimize2,
-  Moon,
   PanelLeft,
   Plus,
   Redo2,
   Save,
-  Search,
   Sparkles,
   Star,
-  Sun,
   TableOfContents,
   Undo2,
   X,
@@ -50,7 +47,6 @@ export function App() {
   const splitRatio = useWorkspaceStore((s) => s.splitRatio);
   const tabs = useWorkspaceStore((s) => s.tabs);
   const favoriteIds = useWorkspaceStore((s) => s.favoriteIds);
-  const findInPageOpen = useWorkspaceStore((s) => s.findInPageOpen);
   const canGoBack = useWorkspaceStore((s) => s.backStack.length > 0);
   const canGoForward = useWorkspaceStore((s) => s.forwardStack.length > 0);
   const goBack = useWorkspaceStore((s) => s.goBack);
@@ -134,7 +130,6 @@ export function App() {
   const fullWidth = useWorkspaceStore((s) => s.fullWidth);
   const tocOpen = useWorkspaceStore((s) => s.tocOpen);
   const sidebarOpen = useWorkspaceStore((s) => s.sidebarOpen);
-  const toggleTheme = useWorkspaceStore((s) => s.toggleTheme);
   const toggleFullWidth = useWorkspaceStore((s) => s.toggleFullWidth);
   const toggleToc = useWorkspaceStore((s) => s.toggleToc);
   const toggleSidebar = useWorkspaceStore((s) => s.toggleSidebar);
@@ -735,32 +730,6 @@ export function App() {
                   <span className="toolbar-divider" aria-hidden="true" />
                 </>
               )}
-              <button
-                type="button"
-                className={`topbar-icon-btn ${findInPageOpen ? 'active' : ''}`}
-                title={`${locale === 'zh' ? '页内查找' : 'Find in page'} (${formatShortcut('F')})`}
-                aria-label={locale === 'zh' ? '页内查找' : 'Find in page'}
-                onClick={() => setFindInPageOpen(!findInPageOpen)}
-              >
-                <Search size={15} />
-              </button>
-              <button
-                type="button"
-                className={`topbar-icon-btn ${splitId ? 'active' : ''}`}
-                title={`${
-                  splitId
-                    ? locale === 'zh'
-                      ? '关闭左右分屏'
-                      : 'Close split view'
-                    : locale === 'zh'
-                      ? '开启左右分屏'
-                      : 'Split view'
-                } (${formatShortcut('\\', { shift: true })})`}
-                aria-label={locale === 'zh' ? '左右分屏' : 'Split view'}
-                onClick={() => void toggleSplitView()}
-              >
-                <Columns2 size={15} />
-              </button>
               {activeType === 'page' && (
                 <button
                   type="button"
@@ -779,14 +748,6 @@ export function App() {
                 onClick={toggleFullWidth}
               >
                 {fullWidth ? <Minimize2 size={ICON_SIZE.md} /> : <Maximize2 size={ICON_SIZE.md} />}
-              </button>
-              <button
-                type="button"
-                className="topbar-icon-btn"
-                title={theme === 'dark' ? t.themeLight : t.themeDark}
-                onClick={toggleTheme}
-              >
-                {theme === 'dark' ? <Sun size={ICON_SIZE.md} /> : <Moon size={ICON_SIZE.md} />}
               </button>
               {aiEnabled && (
                 <>
