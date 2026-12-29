@@ -152,10 +152,13 @@ interface WorkspaceState {
   lastOpCount: number;
   toastMessage: string | null;
   flushHandlers: Record<string, () => Promise<void>>;
+  discardHandlers: Record<string, () => void>;
   editorActions: EditorActionHandle | null;
   activeBreadcrumb: BreadcrumbOverride | null;
 
   init: () => Promise<void>;
+  resetAfterWorkspaceRestore: () => Promise<void>;
+  discardPendingEditors: () => void;
   refreshNav: () => Promise<void>;
   refreshTrash: () => Promise<void>;
   selectItem: (id: string, type?: 'page' | 'database') => Promise<void>;
@@ -218,6 +221,7 @@ interface WorkspaceState {
   bumpDbVersion: (dbId: string) => void;
   showToast: (msg: string) => void;
   registerFlushHandler: (fn: (() => Promise<void>) | null, paneKey?: string) => void;
+  registerDiscardHandler: (fn: (() => void) | null, paneKey?: string) => void;
   registerEditorActions: (actions: EditorActionHandle | null) => void;
   setActiveBreadcrumb: (crumb: BreadcrumbOverride | null) => void;
   flushActiveEditor: () => Promise<boolean>;
@@ -297,6 +301,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   lastOpCount: 0,
   toastMessage: null,
   flushHandlers: {},
+  discardHandlers: {},
   editorActions: null,
   activeBreadcrumb: null,
 
@@ -331,6 +336,76 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       splitId: null,
       focusedPane: 'primary',
     });
+  },
+
+  discardPendingEditors() {
+    const handlers = Object.values(get().discardHandlers);
+    for (const fn of handlers) {
+      try {
+        fn();
+      } catch {}
+    }
+    set({
+      flushHandlers: {},
+      discardHandlers: {},
+      paneSaveStatus: { primary: 'saved', secondary: 'saved' },
+      saveStatus: 'saved',
+    });
+  },
+
+  async resetAfterWorkspaceRestore() {
+    get().discardPendingEditors();
+    try {
+      localStorage.removeItem('kerno:tabs');
+      localStorage.removeItem('kerno:favoriteIds');
+      localStorage.removeItem('kerno:lastActiveId');
+      localStorage.removeItem('kerno:lastAgentThreadId');
+    } catch {}
+
+    set((s) => {
+      const nextDbVersions: Record<string, number> = {};
+      for (const dbId of Object.keys(s.dbVersionMap)) {
+        nextDbVersions[dbId] = (s.dbVersionMap[dbId] ?? 0) + 1;
+      }
+      return {
+        deletedIds: new Set<string>(),
+        backStack: [],
+        forwardStack: [],
+        tabs: [],
+        favoriteIds: [],
+        splitId: null,
+        focusedPane: 'primary',
+        activeBreadcrumb: null,
+        editorActions: null,
+        flushHandlers: {},
+        discardHandlers: {},
+        paneSaveStatus: { primary: 'saved', secondary: 'saved' },
+        saveStatus: 'saved',
+        pageReloadKey: s.pageReloadKey + 1,
+        paneReloadKey: {
+          primary: (s.paneReloadKey.primary ?? 0) + 1,
+          secondary: (s.paneReloadKey.secondary ?? 0) + 1,
+        },
+        dbVersionMap: nextDbVersions,
+      };
+    });
+
+    await get().init();
+    await get().refreshTrash();
+
+    set((s) => {
+      const nextDbVersions = { ...s.dbVersionMap };
+      for (const item of s.navItems) {
+        if (item.type === 'database') {
+          nextDbVersions[item.id] = (nextDbVersions[item.id] ?? 0) + 1;
+        }
+      }
+      return { dbVersionMap: nextDbVersions };
+    });
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('kerno:workspace-restored'));
+    }
   },
 
   async refreshNav() {
@@ -1155,7 +1230,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const newPageId = newParentId === null ? dragId : newParentId;
     const oldPageId = dragged.page_id;
 
-    await get().flushActiveEditor();
+    if (!(await get().flushActiveEditor())) return;
 
     await apiClient.applyOps([
       {
@@ -1170,11 +1245,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     await get().refreshNav();
 
     const { primaryId, splitId } = get();
-    if (
-      (primaryId && (oldPageId === primaryId || newPageId === primaryId)) ||
-      (splitId && (oldPageId === splitId || newPageId === splitId))
-    ) {
-      set((s) => ({ pageReloadKey: s.pageReloadKey + 1 }));
+    const reloadPrimary = Boolean(primaryId && (oldPageId === primaryId || newPageId === primaryId));
+    const reloadSecondary = Boolean(splitId && (oldPageId === splitId || newPageId === splitId));
+    if (reloadPrimary || reloadSecondary) {
+      set((s) => ({
+        pageReloadKey: s.pageReloadKey + 1,
+        paneReloadKey: {
+          primary: s.paneReloadKey.primary + (reloadPrimary ? 1 : 0),
+          secondary: s.paneReloadKey.secondary + (reloadSecondary ? 1 : 0),
+        },
+      }));
     }
   },
 
@@ -1186,7 +1266,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
     const initialActiveId = get().activeId;
     if (initialActiveId && !subtreeIds.has(initialActiveId)) {
-      await get().flushActiveEditor();
+      if (!(await get().flushActiveEditor())) return;
     }
 
     set((s) => {
@@ -1254,11 +1334,22 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           focusedPane: 'primary',
         });
       }
-      if (
+      const reloadPrimary = Boolean(
         cur.primaryId &&
-        (target?.page_id === cur.primaryId || target?.nav_parent_id === cur.primaryId)
-      ) {
-        set((s) => ({ pageReloadKey: s.pageReloadKey + 1 }));
+          (target?.page_id === cur.primaryId || target?.nav_parent_id === cur.primaryId),
+      );
+      const reloadSecondary = Boolean(
+        cur.splitId &&
+          (target?.page_id === cur.splitId || target?.nav_parent_id === cur.splitId),
+      );
+      if (reloadPrimary || reloadSecondary) {
+        set((s) => ({
+          pageReloadKey: s.pageReloadKey + 1,
+          paneReloadKey: {
+            primary: s.paneReloadKey.primary + (reloadPrimary ? 1 : 0),
+            secondary: s.paneReloadKey.secondary + (reloadSecondary ? 1 : 0),
+          },
+        }));
       }
     }
   },
@@ -1275,6 +1366,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return {
         deletedIds: nextDeleted,
         pageReloadKey: s.pageReloadKey + 1,
+        paneReloadKey: {
+          primary: s.paneReloadKey.primary + 1,
+          secondary: s.paneReloadKey.secondary + 1,
+        },
       };
     });
   },
@@ -1359,7 +1454,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   async setLocale(nextLocale) {
     if (get().locale === nextLocale) return;
-    await get().flushActiveEditor();
+    if (!(await get().flushActiveEditor())) return;
     try {
       localStorage.setItem('kerno:locale', nextLocale);
     } catch {}
@@ -1529,6 +1624,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       if (fn) next[paneKey] = fn;
       else delete next[paneKey];
       return { flushHandlers: next };
+    });
+  },
+
+  registerDiscardHandler(fn, paneKey = 'primary') {
+    set((s) => {
+      const next = { ...s.discardHandlers };
+      if (fn) next[paneKey] = fn;
+      else delete next[paneKey];
+      return { discardHandlers: next };
     });
   },
 

@@ -1,3 +1,4 @@
+use rusqlite::OptionalExtension;
 use serde_json::Value;
 use tauri::{ipc::InvokeBody, State};
 
@@ -140,6 +141,17 @@ pub async fn restore_workspace_json(
     let mut conn = state.write_conn.lock().map_err(|e| e.to_string())?;
     let summary = run_restore_json(&mut conn, &state.assets_dir, &parsed)
         .map_err(|e| e.to_string())?;
+    if let Ok(mut clk) = state.clock.lock() {
+        if let Ok(Some(last_hlc)) = conn.query_row(
+            "SELECT value FROM local_meta WHERE key = 'last_hlc'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        {
+            clk.observe(&last_hlc);
+        }
+    }
     state.record_local_op_seq(&conn);
     Ok(Some(summary))
 }

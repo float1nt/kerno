@@ -69,7 +69,8 @@ export function SettingsModal() {
   const setAiProbeResult = useWorkspaceStore((s) => s.setAiProbeResult);
   const showToast = useWorkspaceStore((s) => s.showToast);
   const flushActiveEditor = useWorkspaceStore((s) => s.flushActiveEditor);
-  const initWorkspace = useWorkspaceStore((s) => s.init);
+  const discardPendingEditors = useWorkspaceStore((s) => s.discardPendingEditors);
+  const resetAfterWorkspaceRestore = useWorkspaceStore((s) => s.resetAfterWorkspaceRestore);
   const { locale, t } = useI18n();
 
   const [info, setInfo] = useState<WorkspaceInfo | null>(null);
@@ -234,7 +235,7 @@ export function SettingsModal() {
   const handleExportMarkdownDir = async () => {
     setExporting(true);
     try {
-      await flushActiveEditor();
+      if (!(await flushActiveEditor())) return;
       const res = await apiClient.exportMarkdownDirectory();
       if (res) {
         showToast(t.toastMdExported(res.page_count, res.database_count, res.asset_count, res.export_dir));
@@ -249,8 +250,10 @@ export function SettingsModal() {
   const handleExportJson = async () => {
     setExporting(true);
     try {
-      await flushActiveEditor();
-      const payload = await apiClient.exportWorkspace();
+      if (!(await flushActiveEditor())) return;
+      const payload = (await apiClient.exportWorkspace()) as {
+        scope?: { missing_assets_count?: number };
+      };
       const savedPath = await apiClient.saveTextExport(
         `kerno-backup-${new Date().toISOString().slice(0, 10)}.json`,
         'json',
@@ -258,7 +261,16 @@ export function SettingsModal() {
         'application/json',
       );
       if (savedPath) {
-        showToast(`${t.toastJsonExported} → ${savedPath}`);
+        const missingCount = payload?.scope?.missing_assets_count ?? 0;
+        if (missingCount > 0) {
+          showToast(
+            locale === 'zh'
+              ? `已导出备份 → ${savedPath}（注意：有 ${missingCount} 个附件缺失或超限，已记录在 missing_assets）`
+              : `Backup exported → ${savedPath} (Warning: ${missingCount} asset(s) missing or over limit, see missing_assets)`,
+          );
+        } else {
+          showToast(`${t.toastJsonExported} → ${savedPath}`);
+        }
       }
     } catch (err) {
       showToast(t.toastExportFailed(err instanceof Error ? err.message : String(err)));
@@ -270,21 +282,41 @@ export function SettingsModal() {
   const handleRestoreJson = async () => {
     const confirmed = window.confirm(
       locale === 'zh'
-        ? '从 JSON 备份恢复将覆盖当前工作区的全部页面、数据库与属性数据，确认继续吗？'
-        : 'Restoring from a JSON backup will replace all current pages, databases, and properties. Continue?',
+        ? '从 JSON 备份恢复将覆盖当前工作区的全部页面、数据库、属性与附件，并重置撤销历史与 AI 会话记录。确认继续吗？'
+        : 'Restoring from a JSON backup will replace all pages, databases, properties, and assets, and reset undo & AI history. Continue?',
     );
     if (!confirmed) return;
     setExporting(true);
     try {
+      // 先尽量冲刷当前在途编辑；若仍失败则仅在用户确认丢弃旧草稿后中止旧定时器，防止旧窗口写回覆盖新工作区
+      const flushed = await flushActiveEditor();
+      if (!flushed) {
+        const discardConfirmed = window.confirm(
+          locale === 'zh'
+            ? '当前有未保存的编辑未能落盘，继续恢复将丢弃这些未保存修改。确认继续吗？'
+            : 'Some edits failed to save. Continuing restore will discard them. Continue?',
+        );
+        if (!discardConfirmed) return;
+      }
+      discardPendingEditors();
       const summary = await apiClient.restoreWorkspaceJson();
       if (summary) {
-        await initWorkspace();
+        await resetAfterWorkspaceRestore();
         await loadInfo();
         showToast(
           locale === 'zh'
             ? `恢复完成：${summary.blocks} 个块、${summary.property_values} 条属性值、${summary.database_views} 个视图、${summary.assets} 个附件`
             : `Restored ${summary.blocks} blocks, ${summary.property_values} values, ${summary.database_views} views, ${summary.assets} assets`,
         );
+      } else {
+        // 用户取消了文件选择，重载当前活动窗格恢复编辑器控制器的挂载状态
+        useWorkspaceStore.setState((s) => ({
+          pageReloadKey: s.pageReloadKey + 1,
+          paneReloadKey: {
+            primary: s.paneReloadKey.primary + 1,
+            secondary: s.paneReloadKey.secondary + 1,
+          },
+        }));
       }
     } catch (err) {
       showToast(
@@ -292,6 +324,13 @@ export function SettingsModal() {
           ? `恢复失败：${err instanceof Error ? err.message : String(err)}`
           : `Restore failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+      useWorkspaceStore.setState((s) => ({
+        pageReloadKey: s.pageReloadKey + 1,
+        paneReloadKey: {
+          primary: s.paneReloadKey.primary + 1,
+          secondary: s.paneReloadKey.secondary + 1,
+        },
+      }));
     } finally {
       setExporting(false);
     }

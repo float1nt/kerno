@@ -516,19 +516,42 @@ pub fn export_workspace_json(conn: &Connection, assets_dir: Option<&Path>) -> Re
             .collect()
     };
 
+    const MAX_BACKUP_ASSET_BYTES: u64 = 50 * 1024 * 1024;
     let mut exported_assets: Vec<Value> = Vec::new();
+    let mut missing_assets: Vec<Value> = Vec::new();
     if let Some(dir) = assets_dir {
         for fname in collect_referenced_asset_names(&blocks) {
             let abs = dir.join(&fname);
-            if let Ok(meta) = fs::metadata(&abs) {
-                if meta.is_file() && meta.len() <= 20 * 1024 * 1024 {
-                    if let Ok(bytes) = fs::read(&abs) {
-                        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-                        exported_assets.push(json!({
+            match fs::metadata(&abs) {
+                Ok(meta) if meta.is_file() => {
+                    if meta.len() > MAX_BACKUP_ASSET_BYTES {
+                        missing_assets.push(json!({
                             "filename": fname,
-                            "data_base64": b64,
+                            "reason": format!("exceeds_limit_{}B", meta.len()),
                         }));
+                    } else {
+                        match fs::read(&abs) {
+                            Ok(bytes) => {
+                                let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+                                exported_assets.push(json!({
+                                    "filename": fname,
+                                    "data_base64": b64,
+                                }));
+                            }
+                            Err(err) => {
+                                missing_assets.push(json!({
+                                    "filename": fname,
+                                    "reason": format!("read_error: {}", err),
+                                }));
+                            }
+                        }
                     }
+                }
+                _ => {
+                    missing_assets.push(json!({
+                        "filename": fname,
+                        "reason": "missing",
+                    }));
                 }
             }
         }
@@ -621,6 +644,9 @@ pub fn export_workspace_json(conn: &Connection, assets_dir: Option<&Path>) -> Re
             "includes_trash": false,
             "includes_op_log": false,
             "includes_assets": assets_dir.is_some(),
+            "asset_max_bytes": MAX_BACKUP_ASSET_BYTES,
+            "missing_assets_count": missing_assets.len(),
+            "missing_assets": missing_assets,
         },
         "markdown_files": markdown_files,
         "json_backup": {
@@ -631,53 +657,209 @@ pub fn export_workspace_json(conn: &Connection, assets_dir: Option<&Path>) -> Re
             "database_views": database_views,
             "block_links": block_links,
             "assets": exported_assets,
+            "missing_assets": missing_assets,
         }
     }))
 }
 
-/// 从完整 JSON 备份原子恢复工作区（支持空工作区或覆盖恢复：块树、FTS5 索引、字段定义、属性值、视图、关联与附件）
+fn is_safe_asset_filename(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains("..")
+        && name != "."
+        && name.len() <= 255
+}
+
+/// 从完整 JSON 备份原子恢复工作区（支持空工作区或覆盖恢复）：
+/// - 覆盖前严格校验版本（仅允许 schema_version == 2）、必需字段数组、引用完整性与全部附件 Base64；
+/// - 任何校验失败或附件读写错误都会完整回滚，绝不破坏原数据库与原附件目录；
+/// - 恢复作为明确的历史边界：清空恢复前的 op_log、撤销标记与 AI 会话记录，杜绝旧撤销篡改新工作区。
 pub fn restore_workspace_json(
     conn: &mut Connection,
     assets_dir: &Path,
     backup_root: &Value,
 ) -> Result<Value> {
-    let payload = backup_root.get("json_backup").unwrap_or(backup_root);
+    const MAX_RESTORE_ASSET_BYTES: usize = 50 * 1024 * 1024;
+
+    if !backup_root.is_object() {
+        return Err(anyhow!("无效的备份文件：顶层必须是 JSON 对象"));
+    }
+    let payload = match backup_root.get("json_backup") {
+        Some(v) => v
+            .as_object()
+            .map(|_| v)
+            .ok_or_else(|| anyhow!("无效的备份文件：json_backup 必须是 JSON 对象"))?,
+        None => backup_root,
+    };
+
+    let schema_version = payload
+        .get("schema_version")
+        .or_else(|| backup_root.get("schema_version"))
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| anyhow!("拒绝恢复：备份文件缺少 schema_version（不支持旧版或不完整快照直接覆盖）"))?;
+    if schema_version != 2 {
+        return Err(anyhow!(
+            "拒绝恢复：不支持的备份版本 schema_version={}（仅支持 schema_version=2 完整工作区快照）",
+            schema_version
+        ));
+    }
+
     let raw_blocks = payload
         .get("blocks")
         .and_then(|v| v.as_array())
-        .ok_or_else(|| anyhow!("无效的备份文件：缺少 blocks 数组"))?;
-
+        .ok_or_else(|| anyhow!("拒绝恢复：缺少必需字段 blocks 数组"))?;
     let raw_prop_defs = payload
         .get("property_defs")
         .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
+        .ok_or_else(|| anyhow!("拒绝恢复：缺少必需字段 property_defs 数组"))?;
     let raw_prop_vals = payload
         .get("property_values")
         .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
+        .ok_or_else(|| anyhow!("拒绝恢复：缺少必需字段 property_values 数组"))?;
     let raw_views = payload
         .get("database_views")
         .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
+        .ok_or_else(|| anyhow!("拒绝恢复：缺少必需字段 database_views 数组"))?;
     let raw_links = payload
         .get("block_links")
         .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
+        .ok_or_else(|| anyhow!("拒绝恢复：缺少必需字段 block_links 数组"))?;
     let raw_assets = payload
         .get("assets")
         .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
+        .ok_or_else(|| anyhow!("拒绝恢复：缺少必需字段 assets 数组"))?;
 
-    // 拓扑排序：先插入父块再插入子块，满足 blocks(parent_id) 外键约束
-    let block_id_set: HashSet<String> = raw_blocks
-        .iter()
-        .filter_map(|b| b.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()))
-        .collect();
+    // 1) 预先严格校验全部块、引用关系与附件，任何异常在打开写事务前直接拒绝
+    let mut block_id_set: HashSet<String> = HashSet::with_capacity(raw_blocks.len());
+    for (idx, b) in raw_blocks.iter().enumerate() {
+        let id = b
+            .get("id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| anyhow!("拒绝恢复：blocks[{}] 缺少有效 id", idx))?;
+        if !block_id_set.insert(id.to_string()) {
+            return Err(anyhow!("拒绝恢复：blocks 中存在重复 id '{}'", id));
+        }
+    }
+    for (idx, b) in raw_blocks.iter().enumerate() {
+        if let Some(pid) = b.get("parent_id").and_then(|v| v.as_str()) {
+            if !block_id_set.contains(pid) {
+                return Err(anyhow!(
+                    "拒绝恢复：blocks[{}] 引用了不存在的父块 parent_id='{}'",
+                    idx,
+                    pid
+                ));
+            }
+        }
+    }
+
+    let mut prop_def_ids: HashSet<String> = HashSet::with_capacity(raw_prop_defs.len());
+    for (idx, pd) in raw_prop_defs.iter().enumerate() {
+        let id = pd
+            .get("id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| anyhow!("拒绝恢复：property_defs[{}] 缺少有效 id", idx))?;
+        let db_id = pd
+            .get("db_id")
+            .and_then(|v| v.as_str())
+            .filter(|s| block_id_set.contains(*s))
+            .ok_or_else(|| anyhow!("拒绝恢复：property_defs[{}] 引用了不存在的数据库 db_id", idx))?;
+        let _ = db_id;
+        if !prop_def_ids.insert(id.to_string()) {
+            return Err(anyhow!("拒绝恢复：property_defs 中存在重复 id '{}'", id));
+        }
+    }
+
+    for (idx, vw) in raw_views.iter().enumerate() {
+        let _id = vw
+            .get("id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| anyhow!("拒绝恢复：database_views[{}] 缺少有效 id", idx))?;
+        let _db_id = vw
+            .get("db_id")
+            .and_then(|v| v.as_str())
+            .filter(|s| block_id_set.contains(*s))
+            .ok_or_else(|| anyhow!("拒绝恢复：database_views[{}] 引用了不存在的数据库 db_id", idx))?;
+    }
+
+    for (idx, pv) in raw_prop_vals.iter().enumerate() {
+        let block_id = pv
+            .get("block_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("拒绝恢复：property_values[{}] 缺少 block_id", idx))?;
+        let db_id = pv
+            .get("db_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("拒绝恢复：property_values[{}] 缺少 db_id", idx))?;
+        let prop_id = pv
+            .get("prop_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("拒绝恢复：property_values[{}] 缺少 prop_id", idx))?;
+        if !block_id_set.contains(block_id)
+            || !block_id_set.contains(db_id)
+            || !prop_def_ids.contains(prop_id)
+        {
+            return Err(anyhow!(
+                "拒绝恢复：property_values[{}] 引用完整性校验失败（block_id={}, db_id={}, prop_id={}）",
+                idx,
+                block_id,
+                db_id,
+                prop_id
+            ));
+        }
+    }
+
+    for (idx, lk) in raw_links.iter().enumerate() {
+        let source_id = lk
+            .get("source_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("拒绝恢复：block_links[{}] 缺少 source_id", idx))?;
+        let target_id = lk
+            .get("target_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("拒绝恢复：block_links[{}] 缺少 target_id", idx))?;
+        if !block_id_set.contains(source_id) || !block_id_set.contains(target_id) {
+            return Err(anyhow!(
+                "拒绝恢复：block_links[{}] 引用了不存在的节点（source_id={}, target_id={}）",
+                idx,
+                source_id,
+                target_id
+            ));
+        }
+    }
+
+    // 严格校验并预解码全部附件：禁止静默跳过损坏的 Base64 或非法文件名
+    let mut decoded_assets: Vec<(String, Vec<u8>)> = Vec::with_capacity(raw_assets.len());
+    let mut seen_asset_names: HashSet<String> = HashSet::with_capacity(raw_assets.len());
+    for (idx, a) in raw_assets.iter().enumerate() {
+        let fname = a
+            .get("filename")
+            .and_then(|v| v.as_str())
+            .filter(|s| is_safe_asset_filename(s))
+            .ok_or_else(|| anyhow!("拒绝恢复：assets[{}] 文件名缺失或非法", idx))?;
+        let b64 = a
+            .get("data_base64")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("拒绝恢复：assets[{}] ({}) 缺少 data_base64", idx, fname))?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|e| anyhow!("拒绝恢复：附件 '{}' Base64 解码失败：{}", fname, e))?;
+        if bytes.len() > MAX_RESTORE_ASSET_BYTES {
+            return Err(anyhow!(
+                "拒绝恢复：附件 '{}' 解码后体积 {} 字节超过 50 MiB 上限",
+                fname,
+                bytes.len()
+            ));
+        }
+        if seen_asset_names.insert(fname.to_string()) {
+            decoded_assets.push((fname.to_string(), bytes));
+        }
+    }
+
+    // 2) 拓扑排序：先插入父块再插入子块，满足 blocks(parent_id) 外键约束
     let mut inserted_ids: HashSet<String> = HashSet::new();
     let mut ordered_blocks: Vec<&Value> = Vec::with_capacity(raw_blocks.len());
     let mut remaining: Vec<&Value> = raw_blocks.iter().collect();
@@ -690,7 +872,6 @@ pub fn restore_workspace_json(
             let pid = b.get("parent_id").and_then(|v| v.as_str());
             let parent_ready = match pid {
                 None => true,
-                Some(p) if !block_id_set.contains(p) => true,
                 Some(p) => inserted_ids.contains(p),
             };
             if parent_ready {
@@ -704,13 +885,12 @@ pub fn restore_workspace_json(
             }
         }
         if !progressed {
-            // 兜底：若存在异常孤环，仍按原序写入
-            ordered_blocks.extend(next_remaining);
-            break;
+            return Err(anyhow!("拒绝恢复：blocks 存在循环父子引用"));
         }
         remaining = next_remaining;
     }
 
+    // 3) 在单一 SQLite IMMEDIATE 事务内验证并写入数据库（尚未 commit），同时清理历史边界
     let now_ms = Utc::now().timestamp_millis();
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
@@ -720,8 +900,23 @@ pub fn restore_workspace_json(
          DELETE FROM database_views;
          DELETE FROM property_defs;
          DELETE FROM blocks_fts;
-         DELETE FROM blocks;",
+         DELETE FROM blocks;
+         DELETE FROM op_log;
+         DELETE FROM local_meta WHERE key LIKE 'undone_tx:%' OR key LIKE 'undo_result_tx:%';
+         DELETE FROM agent_runs;
+         DELETE FROM agent_threads;",
     )?;
+
+    let mut max_hlc: Option<String> = tx
+        .query_row("SELECT value FROM local_meta WHERE key = 'last_hlc'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?;
+    let mut track_hlc = |hlc: &str| {
+        if max_hlc.as_deref().map(|cur| hlc > cur).unwrap_or(true) {
+            max_hlc = Some(hlc.to_string());
+        }
+    };
 
     let mut restored_blocks = 0usize;
     for b in &ordered_blocks {
@@ -729,8 +924,7 @@ pub fn restore_workspace_json(
             .get("id")
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow!("备份块缺少 id"))?;
-        let raw_parent = b.get("parent_id").and_then(|v| v.as_str());
-        let parent_id = raw_parent.filter(|p| block_id_set.contains(*p));
+        let parent_id = b.get("parent_id").and_then(|v| v.as_str());
         let page_id = b.get("page_id").and_then(|v| v.as_str()).unwrap_or(id);
         let block_type = b
             .get("type")
@@ -749,6 +943,7 @@ pub fn restore_workspace_json(
         let hlc = b.get("hlc").and_then(|v| v.as_str()).unwrap_or("0000000000000-0000-restore");
         let deleted_at = b.get("deleted_at").and_then(|v| v.as_i64());
         let trashed_by = b.get("trashed_by").and_then(|v| v.as_str());
+        track_hlc(hlc);
 
         tx.execute(
             "INSERT INTO blocks (id, parent_id, page_id, type, rank, content, plain_text, created_at, updated_at, hlc, deleted_at, trashed_by)
@@ -780,13 +975,9 @@ pub fn restore_workspace_json(
     }
 
     let mut restored_prop_defs = 0usize;
-    let mut valid_prop_defs: HashSet<String> = HashSet::new();
-    for pd in &raw_prop_defs {
-        let Some(id) = pd.get("id").and_then(|v| v.as_str()) else { continue };
-        let Some(db_id) = pd.get("db_id").and_then(|v| v.as_str()) else { continue };
-        if !block_id_set.contains(db_id) {
-            continue;
-        }
+    for pd in raw_prop_defs {
+        let id = pd.get("id").and_then(|v| v.as_str()).unwrap();
+        let db_id = pd.get("db_id").and_then(|v| v.as_str()).unwrap();
         let name = pd.get("name").and_then(|v| v.as_str()).unwrap_or("未命名列");
         let prop_type = pd
             .get("prop_type")
@@ -801,22 +992,19 @@ pub fn restore_workspace_json(
         let rank = pd.get("rank").and_then(|v| v.as_str()).unwrap_or("a0");
         let updated_at = pd.get("updated_at").and_then(|v| v.as_i64()).unwrap_or(now_ms);
         let hlc = pd.get("hlc").and_then(|v| v.as_str()).unwrap_or("0000000000000-0000-restore");
+        track_hlc(hlc);
         tx.execute(
             "INSERT INTO property_defs (id, db_id, name, prop_type, config, rank, updated_at, hlc)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![id, db_id, name, prop_type, config_str, rank, updated_at, hlc],
         )?;
-        valid_prop_defs.insert(id.to_string());
         restored_prop_defs += 1;
     }
 
     let mut restored_views = 0usize;
-    for vw in &raw_views {
-        let Some(id) = vw.get("id").and_then(|v| v.as_str()) else { continue };
-        let Some(db_id) = vw.get("db_id").and_then(|v| v.as_str()) else { continue };
-        if !block_id_set.contains(db_id) {
-            continue;
-        }
+    for vw in raw_views {
+        let id = vw.get("id").and_then(|v| v.as_str()).unwrap();
+        let db_id = vw.get("db_id").and_then(|v| v.as_str()).unwrap();
         let name = vw.get("name").and_then(|v| v.as_str()).unwrap_or("默认视图");
         let view_type = vw
             .get("view_type")
@@ -831,6 +1019,7 @@ pub fn restore_workspace_json(
         let rank = vw.get("rank").and_then(|v| v.as_str()).unwrap_or("a0");
         let updated_at = vw.get("updated_at").and_then(|v| v.as_i64()).unwrap_or(now_ms);
         let hlc = vw.get("hlc").and_then(|v| v.as_str()).unwrap_or("0000000000000-0000-restore");
+        track_hlc(hlc);
         tx.execute(
             "INSERT INTO database_views (id, db_id, name, view_type, config, rank, updated_at, hlc)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -840,21 +1029,16 @@ pub fn restore_workspace_json(
     }
 
     let mut restored_prop_vals = 0usize;
-    for pv in &raw_prop_vals {
-        let Some(block_id) = pv.get("block_id").and_then(|v| v.as_str()) else { continue };
-        let Some(db_id) = pv.get("db_id").and_then(|v| v.as_str()) else { continue };
-        let Some(prop_id) = pv.get("prop_id").and_then(|v| v.as_str()) else { continue };
-        if !block_id_set.contains(block_id)
-            || !block_id_set.contains(db_id)
-            || !valid_prop_defs.contains(prop_id)
-        {
-            continue;
-        }
+    for pv in raw_prop_vals {
+        let block_id = pv.get("block_id").and_then(|v| v.as_str()).unwrap();
+        let db_id = pv.get("db_id").and_then(|v| v.as_str()).unwrap();
+        let prop_id = pv.get("prop_id").and_then(|v| v.as_str()).unwrap();
         let item_key = pv.get("item_key").and_then(|v| v.as_str()).unwrap_or("");
         let val_text = pv.get("val_text").and_then(|v| v.as_str());
         let val_num = pv.get("val_num").and_then(|v| v.as_f64());
         let val_date_end = pv.get("val_date_end").and_then(|v| v.as_f64());
         let hlc = pv.get("hlc").and_then(|v| v.as_str()).unwrap_or("0000000000000-0000-restore");
+        track_hlc(hlc);
         tx.execute(
             "INSERT INTO property_values (block_id, db_id, prop_id, item_key, val_text, val_num, val_date_end, hlc)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -864,12 +1048,9 @@ pub fn restore_workspace_json(
     }
 
     let mut restored_links = 0usize;
-    for lk in &raw_links {
-        let Some(source_id) = lk.get("source_id").and_then(|v| v.as_str()) else { continue };
-        let Some(target_id) = lk.get("target_id").and_then(|v| v.as_str()) else { continue };
-        if !block_id_set.contains(source_id) || !block_id_set.contains(target_id) {
-            continue;
-        }
+    for lk in raw_links {
+        let source_id = lk.get("source_id").and_then(|v| v.as_str()).unwrap();
+        let target_id = lk.get("target_id").and_then(|v| v.as_str()).unwrap();
         let link_type = lk.get("link_type").and_then(|v| v.as_str()).unwrap_or("mention");
         let prop_id = lk.get("prop_id").and_then(|v| v.as_str()).unwrap_or("");
         let rank = lk.get("rank").and_then(|v| v.as_str()).unwrap_or("");
@@ -881,23 +1062,69 @@ pub fn restore_workspace_json(
         restored_links += 1;
     }
 
-    tx.commit()?;
+    if let Some(hlc) = max_hlc {
+        tx.execute(
+            "INSERT INTO local_meta(key, value) VALUES ('last_hlc', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![hlc],
+        )?;
+    }
 
-    // 恢复附件文件
-    let mut restored_assets = 0usize;
-    if !raw_assets.is_empty() {
-        fs::create_dir_all(assets_dir)?;
-        for a in &raw_assets {
-            let Some(fname) = a.get("filename").and_then(|v| v.as_str()) else { continue };
-            let Some(b64) = a.get("data_base64").and_then(|v| v.as_str()) else { continue };
-            if fname.is_empty() || fname.contains('/') || fname.contains('\\') || fname.contains("..") {
-                continue;
+    // 事务提交前进行外键完整性复核
+    let fk_violation: Option<String> = tx
+        .query_row("PRAGMA foreign_key_check", [], |r| r.get::<_, String>(0))
+        .optional()?;
+    if let Some(tbl) = fk_violation {
+        return Err(anyhow!("拒绝恢复：数据库外键完整性校验失败（表 {}）", tbl));
+    }
+
+    // 4) 先写入并验证全部附件（支持失败时完整回滚已写入文件），成功后再提交 SQLite 事务
+    let mut created_files: Vec<std::path::PathBuf> = Vec::new();
+    let mut overwritten_backups: Vec<(std::path::PathBuf, Vec<u8>)> = Vec::new();
+    let rollback_assets =
+        |created: &[std::path::PathBuf], overwritten: &[(std::path::PathBuf, Vec<u8>)]| {
+            for p in created {
+                let _ = fs::remove_file(p);
             }
-            if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
-                fs::write(assets_dir.join(fname), bytes)?;
-                restored_assets += 1;
+            for (p, orig) in overwritten {
+                let _ = fs::write(p, orig);
+            }
+        };
+
+    if !decoded_assets.is_empty() {
+        if let Err(err) = fs::create_dir_all(assets_dir) {
+            return Err(anyhow!(
+                "恢复失败（原工作区未改动）：无法准备附件目录 {}：{}",
+                assets_dir.display(),
+                err
+            ));
+        }
+        for (fname, bytes) in &decoded_assets {
+            let dest = assets_dir.join(fname);
+            let write_res: std::io::Result<()> = (|| {
+                if dest.exists() {
+                    let orig = fs::read(&dest)?;
+                    overwritten_backups.push((dest.clone(), orig));
+                } else {
+                    created_files.push(dest.clone());
+                }
+                fs::write(&dest, bytes)?;
+                Ok(())
+            })();
+            if let Err(err) = write_res {
+                rollback_assets(&created_files, &overwritten_backups);
+                return Err(anyhow!(
+                    "恢复失败（原工作区与附件均已回滚）：写入附件 '{}' 失败：{}",
+                    fname,
+                    err
+                ));
             }
         }
+    }
+
+    if let Err(err) = tx.commit() {
+        rollback_assets(&created_files, &overwritten_backups);
+        return Err(anyhow!("恢复失败（已回滚附件）：提交数据库事务失败：{}", err));
     }
 
     Ok(json!({
@@ -906,6 +1133,7 @@ pub fn restore_workspace_json(
         "property_values": restored_prop_vals,
         "database_views": restored_views,
         "block_links": restored_links,
-        "assets": restored_assets,
+        "assets": decoded_assets.len(),
+        "history_reset": true,
     }))
 }
