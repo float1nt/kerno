@@ -164,9 +164,15 @@ interface WorkspaceState {
   ) => Promise<void>;
   closeTab: (id: string) => Promise<void>;
   closeOtherTabs: (keepId: string) => void;
-  openInSplit: (id: string, type?: 'page' | 'database') => Promise<void>;
+  reorderTab: (dragId: string, targetIndex: number) => void;
+  openInSplit: (
+    id: string,
+    type?: 'page' | 'database',
+    side?: 'left' | 'right',
+  ) => Promise<void>;
   toggleSplitView: () => Promise<void>;
   closeSplitView: () => Promise<void>;
+  closeSplitPane: (pane: PaneId) => Promise<void>;
   swapSplitPanes: () => void;
   setFocusedPane: (pane: PaneId) => void;
   setSplitRatio: (ratio: number) => void;
@@ -339,6 +345,18 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return;
     }
 
+    // 分屏模式下，点击已在另一侧打开的标签时直接聚焦该侧，避免两侧重复显示同一页面
+    if (curState.splitId && !opts?.targetPane && !opts?.background) {
+      if (id === curState.primaryId && curState.focusedPane !== 'primary') {
+        get().setFocusedPane('primary');
+        return;
+      }
+      if (id === curState.splitId && curState.focusedPane !== 'secondary') {
+        get().setFocusedPane('secondary');
+        return;
+      }
+    }
+
     if (currentPaneId === id && curState.focusedPane === targetPane && curState.activeId === id) {
       set((s) => {
         const nextTabs = upsertTabList(s.tabs, { id, type: resolvedType });
@@ -465,7 +483,21 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     });
   },
 
-  async openInSplit(id, explicitType) {
+  reorderTab(dragId, targetIndex) {
+    set((s) => {
+      const fromIdx = s.tabs.findIndex((t) => t.id === dragId);
+      if (fromIdx === -1) return {};
+      const clampedTarget = Math.max(0, Math.min(targetIndex, s.tabs.length - 1));
+      if (fromIdx === clampedTarget) return {};
+      const nextTabs = [...s.tabs];
+      const [moved] = nextTabs.splice(fromIdx, 1);
+      nextTabs.splice(clampedTarget, 0, moved);
+      persistJson('kerno:tabs', nextTabs);
+      return { tabs: nextTabs };
+    });
+  },
+
+  async openInSplit(id, explicitType, side = 'right') {
     if (get().deletedIds.has(id)) return;
     await get().flushActiveEditor();
     const cur = get();
@@ -475,6 +507,65 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set((s) => {
       const nextTabs = upsertTabList(s.tabs, { id, type: resolvedType });
       persistJson('kerno:tabs', nextTabs);
+
+      if (side === 'left') {
+        if (s.splitId) {
+          // 已处于分屏：如果把右侧分屏拖到左侧，直接互换
+          if (s.splitId === id && s.primaryId && s.primaryId !== id) {
+            return {
+              tabs: nextTabs,
+              primaryId: s.splitId,
+              primaryType: s.splitType,
+              splitId: s.primaryId,
+              splitType: s.primaryType,
+              focusedPane: 'primary',
+              activeId: s.splitId,
+              activeType: s.splitType,
+              saveStatus: 'saved',
+            };
+          }
+          return {
+            tabs: nextTabs,
+            primaryId: id,
+            primaryType: resolvedType,
+            focusedPane: 'primary',
+            activeId: id,
+            activeType: resolvedType,
+            saveStatus: 'saved',
+          };
+        }
+        // 未分屏时拖到左侧：新页面放左屏，当前页面退到右屏
+        const prevPrimaryId = s.primaryId ?? id;
+        const prevPrimaryType = s.primaryId ? s.primaryType : resolvedType;
+        return {
+          tabs: nextTabs,
+          primaryId: id,
+          primaryType: resolvedType,
+          splitId: prevPrimaryId,
+          splitType: prevPrimaryType,
+          focusedPane: 'primary',
+          activeId: id,
+          activeType: resolvedType,
+          saveStatus: 'saved',
+        };
+      }
+
+      // side === 'right'
+      if (s.splitId && s.primaryId === id && s.splitId !== id) {
+        // 已处于分屏：把左侧分屏拖到右侧时自动互换
+        return {
+          tabs: nextTabs,
+          primaryId: s.splitId,
+          primaryType: s.splitType,
+          splitId: s.primaryId,
+          splitType: s.primaryType,
+          focusedPane: 'secondary',
+          activeId: s.primaryId,
+          activeType: s.primaryType,
+          saveStatus: 'saved',
+        };
+      }
+
       return {
         tabs: nextTabs,
         splitId: id,
@@ -504,18 +595,37 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           ? { id: cur.primaryId, type: cur.primaryType }
           : null;
     if (!target) return;
-    await cur.openInSplit(target.id, target.type);
+    await cur.openInSplit(target.id, target.type, 'right');
   },
 
   async closeSplitView() {
+    await get().closeSplitPane('secondary');
+  },
+
+  async closeSplitPane(pane) {
     if (!get().splitId) return;
     await get().flushActiveEditor();
-    set((s) => ({
-      splitId: null,
-      focusedPane: 'primary',
-      activeId: s.primaryId,
-      activeType: s.primaryType,
-    }));
+    set((s) => {
+      if (!s.splitId) return {};
+      if (pane === 'primary') {
+        return {
+          primaryId: s.splitId,
+          primaryType: s.splitType,
+          splitId: null,
+          focusedPane: 'primary',
+          activeId: s.splitId,
+          activeType: s.splitType,
+          saveStatus: 'saved',
+        };
+      }
+      return {
+        splitId: null,
+        focusedPane: 'primary',
+        activeId: s.primaryId,
+        activeType: s.primaryType,
+        saveStatus: 'saved',
+      };
+    });
   },
 
   swapSplitPanes() {

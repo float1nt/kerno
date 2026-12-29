@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeftRight,
   Check,
@@ -61,9 +62,10 @@ export function App() {
   const openTab = useWorkspaceStore((s) => s.openTab);
   const closeTab = useWorkspaceStore((s) => s.closeTab);
   const closeOtherTabs = useWorkspaceStore((s) => s.closeOtherTabs);
+  const reorderTab = useWorkspaceStore((s) => s.reorderTab);
   const openInSplit = useWorkspaceStore((s) => s.openInSplit);
   const toggleSplitView = useWorkspaceStore((s) => s.toggleSplitView);
-  const closeSplitView = useWorkspaceStore((s) => s.closeSplitView);
+  const closeSplitPane = useWorkspaceStore((s) => s.closeSplitPane);
   const swapSplitPanes = useWorkspaceStore((s) => s.swapSplitPanes);
   const setFocusedPane = useWorkspaceStore((s) => s.setFocusedPane);
   const setSplitRatio = useWorkspaceStore((s) => s.setSplitRatio);
@@ -79,8 +81,21 @@ export function App() {
     x: number;
     y: number;
   } | null>(null);
+  const [dragVisual, setDragVisual] = useState<{
+    source: 'tab' | 'pane';
+    sourcePane?: PaneId;
+    id: string;
+    type: 'page' | 'database';
+    label: string;
+    icon: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [splitDropSide, setSplitDropSide] = useState<'left' | 'right' | null>(null);
   const savedFlashTimerRef = useRef<number | null>(null);
   const splitShellRef = useRef<HTMLDivElement | null>(null);
+  const tabsScrollRef = useRef<HTMLDivElement | null>(null);
+  const suppressTabClickRef = useRef(false);
 
   const handleManualSave = useCallback(async () => {
     await flushActiveEditor();
@@ -309,6 +324,185 @@ export function App() {
     window.addEventListener('mouseup', cleanup);
   };
 
+  const resolveSplitSideAtPoint = useCallback(
+    (
+      clientX: number,
+      clientY: number,
+      dragId: string,
+      source: 'tab' | 'pane',
+      sourcePane?: PaneId,
+    ): 'left' | 'right' | null => {
+      const shell = splitShellRef.current;
+      if (!shell) return null;
+      const rect = shell.getBoundingClientRect();
+      if (
+        clientX < rect.left ||
+        clientX > rect.right ||
+        clientY < rect.top ||
+        clientY > rect.bottom
+      ) {
+        return null;
+      }
+      const relX = (clientX - rect.left) / Math.max(rect.width, 1);
+      const st = useWorkspaceStore.getState();
+
+      if (source === 'pane' && st.splitId) {
+        const targetSide: 'left' | 'right' = relX < st.splitRatio ? 'left' : 'right';
+        if (
+          (sourcePane === 'primary' && targetSide === 'left') ||
+          (sourcePane === 'secondary' && targetSide === 'right')
+        ) {
+          return null;
+        }
+        return targetSide;
+      }
+
+      if (st.splitId) {
+        return relX < st.splitRatio ? 'left' : 'right';
+      }
+
+      // 未分屏时：拖拽其他标签到当前页面任意位置直接分屏（左半→左侧分屏，右半→右侧分屏）
+      if (dragId !== st.primaryId) {
+        return relX < 0.5 ? 'left' : 'right';
+      }
+
+      // 拖拽当前唯一页面自身时，仅拖向左右外侧 35% 区域触发双屏对照
+      if (relX < 0.35) return 'left';
+      if (relX > 0.65) return 'right';
+      return null;
+    },
+    [],
+  );
+
+  const startWorkspaceDrag = useCallback(
+    (
+      e: React.PointerEvent,
+      payload: {
+        source: 'tab' | 'pane';
+        sourcePane?: PaneId;
+        id: string;
+        type: 'page' | 'database';
+        label: string;
+        icon: string;
+      },
+    ) => {
+      if (e.button !== 0) return;
+      const targetEl = e.target as HTMLElement | null;
+      if (targetEl?.closest('button')) return;
+
+      const startX = e.clientX;
+      const startY = e.clientY;
+      let started = false;
+      let currentSide: 'left' | 'right' | null = null;
+
+      const onPointerMove = (ev: PointerEvent) => {
+        if (!started) {
+          if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 5) return;
+          started = true;
+          suppressTabClickRef.current = true;
+          document.body.style.userSelect = 'none';
+          document.body.style.cursor = 'grabbing';
+        }
+
+        setDragVisual({
+          ...payload,
+          x: ev.clientX,
+          y: ev.clientY,
+        });
+
+        // 1. 标签栏内水平拖拽实时换位
+        if (payload.source === 'tab' && tabsScrollRef.current) {
+          const barRect = tabsScrollRef.current.getBoundingClientRect();
+          const inTabStrip =
+            ev.clientY >= barRect.top - 22 &&
+            ev.clientY <= barRect.bottom + 14 &&
+            ev.clientX >= barRect.left - 24 &&
+            ev.clientX <= barRect.right + 24;
+
+          if (inTabStrip) {
+            if (currentSide !== null) {
+              currentSide = null;
+              setSplitDropSide(null);
+            }
+            const stTabs = useWorkspaceStore.getState().tabs;
+            const curIdx = stTabs.findIndex((t) => t.id === payload.id);
+            if (curIdx !== -1) {
+              const nodes = Array.from(
+                tabsScrollRef.current.querySelectorAll<HTMLElement>('[data-tab-id]'),
+              );
+              let nextIdx = curIdx;
+              for (let i = 0; i < nodes.length; i++) {
+                const r = nodes[i].getBoundingClientRect();
+                const mid = r.left + r.width / 2;
+                if (i < curIdx && ev.clientX < mid) {
+                  nextIdx = i;
+                  break;
+                }
+                if (i > curIdx && ev.clientX > mid) {
+                  nextIdx = i;
+                }
+              }
+              if (nextIdx !== curIdx) {
+                reorderTab(payload.id, nextIdx);
+              }
+            }
+            return;
+          }
+        }
+
+        // 2. 拖入正文区域触发左/右分屏预览
+        const nextSide = resolveSplitSideAtPoint(
+          ev.clientX,
+          ev.clientY,
+          payload.id,
+          payload.source,
+          payload.sourcePane,
+        );
+        if (nextSide !== currentSide) {
+          currentSide = nextSide;
+          setSplitDropSide(nextSide);
+        }
+      };
+
+      const finish = (cancelled: boolean) => {
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('pointercancel', onPointerCancel);
+        window.removeEventListener('keydown', onEscape);
+
+        if (started) {
+          document.body.style.userSelect = '';
+          document.body.style.cursor = '';
+          setDragVisual(null);
+          setSplitDropSide(null);
+          window.setTimeout(() => {
+            suppressTabClickRef.current = false;
+          }, 0);
+
+          if (!cancelled && currentSide) {
+            if (payload.source === 'pane') {
+              swapSplitPanes();
+            } else {
+              void openInSplit(payload.id, payload.type, currentSide);
+            }
+          }
+        }
+      };
+
+      const onPointerUp = () => finish(false);
+      const onPointerCancel = () => finish(true);
+      const onEscape = (ev: KeyboardEvent) => {
+        if (ev.key === 'Escape') finish(true);
+      };
+
+      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('pointercancel', onPointerCancel);
+      window.addEventListener('keydown', onEscape);
+    },
+    [openInSplit, reorderTab, resolveSplitSideAtPoint, swapSplitPanes],
+  );
+
   const navById = new Map(navItems.map((n) => [n.id, n]));
   const activeNav = activeId ? navById.get(activeId) : undefined;
   const isFavorited = Boolean(activeId && favoriteIds.includes(activeId));
@@ -340,7 +534,20 @@ export function App() {
         }}
       >
         {splitId && (
-          <div className="split-pane-header">
+          <div
+            className="split-pane-header"
+            onPointerDown={(e) => {
+              if (!itemId) return;
+              startWorkspaceDrag(e, {
+                source: 'pane',
+                sourcePane: paneId,
+                id: itemId,
+                type: itemType,
+                label: paneTitle,
+                icon: paneIcon,
+              });
+            }}
+          >
             <div className="split-pane-title">
               <span className={`split-focus-dot ${isFocused ? 'active' : ''}`} />
               <BlockIcon icon={paneIcon} fallback={itemType} size={13} />
@@ -348,31 +555,29 @@ export function App() {
             </div>
             <div className="split-pane-actions">
               {paneId === 'secondary' && (
-                <>
-                  <button
-                    type="button"
-                    className="split-pane-btn"
-                    title={locale === 'zh' ? '交换左右分屏' : 'Swap panes'}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      swapSplitPanes();
-                    }}
-                  >
-                    <ArrowLeftRight size={12} />
-                  </button>
-                  <button
-                    type="button"
-                    className="split-pane-btn"
-                    title={locale === 'zh' ? '关闭右侧分屏' : 'Close split'}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void closeSplitView();
-                    }}
-                  >
-                    <X size={13} />
-                  </button>
-                </>
+                <button
+                  type="button"
+                  className="split-pane-btn"
+                  title={locale === 'zh' ? '交换左右分屏' : 'Swap panes'}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    swapSplitPanes();
+                  }}
+                >
+                  <ArrowLeftRight size={12} />
+                </button>
               )}
+              <button
+                type="button"
+                className="split-pane-btn"
+                title={locale === 'zh' ? '关闭此分屏' : 'Close pane'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void closeSplitPane(paneId);
+                }}
+              >
+                <X size={13} />
+              </button>
             </div>
           </div>
         )}
@@ -604,7 +809,7 @@ export function App() {
         {/* 多标签页栏 */}
         {tabs.length > 0 && (
           <div className="workspace-tabs-bar" role="tablist">
-            <div className="workspace-tabs-scroll">
+            <div ref={tabsScrollRef} className="workspace-tabs-scroll">
               {tabs.map((tab) => {
                 const nav = navById.get(tab.id);
                 const label =
@@ -614,18 +819,33 @@ export function App() {
                 const icon =
                   nav?.icon || (tab.id === activeId ? activeBreadcrumb?.icon : undefined) || '';
                 const isActiveTab = activeId === tab.id;
+                const isInLeftSplit = Boolean(splitId && primaryId === tab.id && splitId !== primaryId);
                 const isInRightSplit = Boolean(splitId && splitId === tab.id);
+                const isBeingDragged = dragVisual?.source === 'tab' && dragVisual.id === tab.id;
 
                 return (
                   <div
                     key={tab.id}
+                    data-tab-id={tab.id}
                     role="tab"
                     aria-selected={isActiveTab}
                     className={`workspace-tab ${isActiveTab ? 'active' : ''} ${
-                      isInRightSplit && !isActiveTab ? 'in-split' : ''
-                    }`}
+                      (isInRightSplit || isInLeftSplit) && !isActiveTab ? 'in-split' : ''
+                    } ${isBeingDragged ? 'is-dragging' : ''}`}
                     title={label}
-                    onClick={() => void openTab(tab.id, tab.type)}
+                    onPointerDown={(e) =>
+                      startWorkspaceDrag(e, {
+                        source: 'tab',
+                        id: tab.id,
+                        type: tab.type,
+                        label,
+                        icon,
+                      })
+                    }
+                    onClick={() => {
+                      if (suppressTabClickRef.current) return;
+                      void openTab(tab.id, tab.type);
+                    }}
                     onAuxClick={(e) => {
                       if (e.button === 1 && tabs.length > 1) {
                         e.preventDefault();
@@ -644,9 +864,14 @@ export function App() {
                   >
                     <BlockIcon icon={icon} fallback={tab.type} size={13} />
                     <span className="workspace-tab-label">{label}</span>
+                    {isInLeftSplit && (
+                      <span className="workspace-tab-split-tag">
+                        {locale === 'zh' ? '左' : 'L'}
+                      </span>
+                    )}
                     {isInRightSplit && (
                       <span className="workspace-tab-split-tag">
-                        {locale === 'zh' ? '右屏' : 'R'}
+                        {locale === 'zh' ? '右' : 'R'}
                       </span>
                     )}
                     {tabs.length > 1 && (
@@ -690,11 +915,23 @@ export function App() {
               onClick={() => {
                 const { tabId, tabType } = tabMenu;
                 setTabMenu(null);
-                void openInSplit(tabId, tabType);
+                void openInSplit(tabId, tabType, 'left');
               }}
             >
               <Columns2 size={13} />
-              <span>{locale === 'zh' ? '在右侧分屏打开' : 'Open in right split'}</span>
+              <span>{locale === 'zh' ? '在左侧分屏打开' : 'Split left'}</span>
+            </button>
+            <button
+              type="button"
+              className="tab-context-item"
+              onClick={() => {
+                const { tabId, tabType } = tabMenu;
+                setTabMenu(null);
+                void openInSplit(tabId, tabType, 'right');
+              }}
+            >
+              <Columns2 size={13} />
+              <span>{locale === 'zh' ? '在右侧分屏打开' : 'Split right'}</span>
             </button>
             {tabs.length > 1 && (
               <>
@@ -734,6 +971,46 @@ export function App() {
             className={`workspace-split-shell ${splitId ? 'is-split' : ''} ${
               splitResizing ? 'is-resizing' : ''
             }`}
+            onDragOver={(e) => {
+              if (!e.dataTransfer.types.includes('application/x-kerno-nav')) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'move';
+              const rect = e.currentTarget.getBoundingClientRect();
+              const relX = (e.clientX - rect.left) / Math.max(rect.width, 1);
+              const side: 'left' | 'right' = splitId
+                ? relX < splitRatio
+                  ? 'left'
+                  : 'right'
+                : relX < 0.5
+                  ? 'left'
+                  : 'right';
+              if (splitDropSide !== side) setSplitDropSide(side);
+            }}
+            onDragLeave={(e) => {
+              if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+              setSplitDropSide(null);
+            }}
+            onDrop={(e) => {
+              const raw = e.dataTransfer.getData('application/x-kerno-nav');
+              if (!raw) return;
+              e.preventDefault();
+              const rect = e.currentTarget.getBoundingClientRect();
+              const relX = (e.clientX - rect.left) / Math.max(rect.width, 1);
+              const side: 'left' | 'right' = splitId
+                ? relX < splitRatio
+                  ? 'left'
+                  : 'right'
+                : relX < 0.5
+                  ? 'left'
+                  : 'right';
+              setSplitDropSide(null);
+              try {
+                const parsed = JSON.parse(raw) as { id?: string; type?: 'page' | 'database' };
+                if (parsed.id) {
+                  void openInSplit(parsed.id, parsed.type, side);
+                }
+              } catch {}
+            }}
           >
             {renderPane('primary', primaryId, primaryType)}
             {splitId && (
@@ -751,9 +1028,68 @@ export function App() {
                 {renderPane('secondary', splitId, splitType)}
               </>
             )}
+
+            {splitDropSide && (
+              <div
+                className={`split-drop-overlay is-${splitDropSide}`}
+                style={{
+                  left:
+                    splitDropSide === 'left'
+                      ? '10px'
+                      : splitId
+                        ? `calc(${(splitRatio * 100).toFixed(2)}% + 8px)`
+                        : 'calc(50% + 6px)',
+                  width:
+                    splitDropSide === 'left'
+                      ? splitId
+                        ? `calc(${(splitRatio * 100).toFixed(2)}% - 18px)`
+                        : 'calc(50% - 16px)'
+                      : splitId
+                        ? `calc(${((1 - splitRatio) * 100).toFixed(2)}% - 18px)`
+                        : 'calc(50% - 16px)',
+                }}
+              >
+                <span className="split-drop-badge">
+                  <Columns2 size={14} />
+                  <span>
+                    {dragVisual?.source === 'pane'
+                      ? locale === 'zh'
+                        ? '交换到此处'
+                        : 'Swap here'
+                      : splitDropSide === 'left'
+                        ? splitId
+                          ? locale === 'zh'
+                            ? '打开到左侧'
+                            : 'Open on left'
+                          : locale === 'zh'
+                            ? '左侧分屏'
+                            : 'Split left'
+                        : splitId
+                          ? locale === 'zh'
+                            ? '打开到右侧'
+                            : 'Open on right'
+                          : locale === 'zh'
+                            ? '右侧分屏'
+                            : 'Split right'}
+                  </span>
+                </span>
+              </div>
+            )}
           </div>
         </div>
       </main>
+
+      {dragVisual &&
+        createPortal(
+          <div
+            className="tab-drag-ghost"
+            style={{ left: dragVisual.x + 12, top: dragVisual.y + 12 }}
+          >
+            <BlockIcon icon={dragVisual.icon} fallback={dragVisual.type} size={13} />
+            <span>{dragVisual.label}</span>
+          </div>,
+          document.body,
+        )}
 
       <AgentDrawer />
       <SearchModal />

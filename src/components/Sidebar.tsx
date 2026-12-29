@@ -255,6 +255,10 @@ export function Sidebar() {
               setDragId(item.id);
               e.dataTransfer.effectAllowed = 'move';
               e.dataTransfer.setData('text/plain', item.id);
+              e.dataTransfer.setData(
+                'application/x-kerno-nav',
+                JSON.stringify({ id: item.id, type: item.type }),
+              );
             }}
             onDragEnd={() => {
               setDragId(null);
