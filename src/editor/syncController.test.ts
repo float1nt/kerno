@@ -198,3 +198,220 @@ test('split view goBack and goForward focus the existing opposite pane instead o
   assert.equal(st.focusedPane, 'primary');
   assert.equal(st.activeId, 'page-B');
 });
+
+test('flush waits for follow-up write when debounced auto-save started first (and rejects if second write fails)', async () => {
+  let blocks: EditorBlockLike[] = [makeParagraph('b1', '自动保存第一版')];
+  let callIdx = 0;
+  let releaseFirst!: () => void;
+  let releaseSecond!: () => void;
+  let firstStarted!: () => void;
+  let secondStarted!: () => void;
+  const firstStartedPromise = new Promise<void>((r) => {
+    firstStarted = r;
+  });
+  const secondStartedPromise = new Promise<void>((r) => {
+    secondStarted = r;
+  });
+
+  const controller = new PageSyncController(
+    'page-auto-first',
+    new Map<string, BlockSnap>(),
+    () => blocks,
+    () => {},
+    undefined,
+    async () => {
+      callIdx += 1;
+      if (callIdx === 1) {
+        firstStarted();
+        await new Promise<void>((r) => {
+          releaseFirst = r;
+        });
+      } else if (callIdx === 2) {
+        secondStarted();
+        await new Promise<void>((r) => {
+          releaseSecond = r;
+        });
+      }
+    },
+  );
+
+  // 1. 触发防抖自动保存（150ms 后启动第一笔写入）
+  controller.markDirty();
+  await firstStartedPromise;
+
+  // 2. 第一笔仍在等待时，用户输入第二版并立即调用 flush()
+  blocks = [makeParagraph('b1', '第二版最新内容')];
+  controller.markDirty();
+  let flushResolved = false;
+  const flushPromise = controller.flush().then(() => {
+    flushResolved = true;
+  });
+
+  // 3. 仅放行第一笔，此时第二笔开始并挂起，flush 绝对不能提前返回！
+  releaseFirst();
+  await secondStartedPromise;
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(flushResolved, false);
+  assert.equal(controller.hasPendingChanges(), true);
+
+  // 4. 放行第二笔后，flush 才真正完成
+  releaseSecond();
+  await flushPromise;
+  assert.equal(flushResolved, true);
+  assert.equal(controller.hasPendingChanges(), false);
+  assert.equal(callIdx, 2);
+  controller.dispose();
+
+  // 5. 同样的时序下，若第二笔写入失败，flush 必须显式 reject 且保持 hasPendingChanges=true
+  let failBlocks: EditorBlockLike[] = [makeParagraph('b2', '第一版')];
+  let failCallIdx = 0;
+  let releaseFailFirst!: () => void;
+  let failFirstStarted!: () => void;
+  const failFirstStartedPromise = new Promise<void>((r) => {
+    failFirstStarted = r;
+  });
+  const controller2 = new PageSyncController(
+    'page-auto-second-fail',
+    new Map<string, BlockSnap>(),
+    () => failBlocks,
+    () => {},
+    undefined,
+    async () => {
+      failCallIdx += 1;
+      if (failCallIdx === 1) {
+        failFirstStarted();
+        await new Promise<void>((r) => {
+          releaseFailFirst = r;
+        });
+      } else {
+        throw new Error('SECOND_WRITE_FAILED');
+      }
+    },
+  );
+  controller2.markDirty();
+  await failFirstStartedPromise;
+  failBlocks = [makeParagraph('b2', '第二版失败')];
+  controller2.markDirty();
+  const failFlush = controller2.flush();
+  releaseFailFirst();
+  await assert.rejects(() => failFlush, /SECOND_WRITE_FAILED/);
+  assert.equal(controller2.hasPendingChanges(), true);
+  controller2.dispose();
+});
+
+test('failed flush preserves extraOps (inline database property_defs and views) for retry', async () => {
+  const blocks: EditorBlockLike[] = [
+    {
+      id: 'db-inline-1',
+      type: 'inlineDatabase',
+      props: { title: '内嵌库', icon: '🗂️' },
+      content: [],
+      children: [],
+    },
+  ];
+  const extraOps = [
+    {
+      op: 'upsert_property_def' as const,
+      id: 'prop-1',
+      db_id: 'db-inline-1',
+      name: '状态',
+      prop_type: 'select' as const,
+      config: { options: [] },
+      rank: 'a0',
+    },
+    {
+      op: 'upsert_view' as const,
+      id: 'view-1',
+      db_id: 'db-inline-1',
+      name: '默认视图',
+      view_type: 'table' as const,
+      config: {},
+      rank: 'a0',
+    },
+  ];
+
+  let shouldFail = true;
+  const attempts: string[][] = [];
+  const controller = new PageSyncController(
+    'page-inline-db',
+    new Map<string, BlockSnap>(),
+    () => blocks,
+    () => {},
+    undefined,
+    async (ops) => {
+      attempts.push(ops.map((o) => o.op));
+      if (shouldFail) throw new Error('DISK_FULL');
+    },
+  );
+
+  controller.markDirty();
+  await assert.rejects(() => controller.flush(extraOps), /DISK_FULL/);
+  assert.equal(attempts.length, 1);
+  assert.ok(attempts[0].includes('upsert_block'));
+  assert.ok(attempts[0].includes('upsert_property_def'));
+  assert.ok(attempts[0].includes('upsert_view'));
+  assert.equal(controller.hasPendingChanges(), true);
+
+  // 重试成功：块、默认列、默认视图必须完整且仅再发送一次
+  shouldFail = false;
+  await controller.flush();
+  assert.equal(attempts.length, 2);
+  assert.deepEqual(attempts[1], ['upsert_block', 'upsert_property_def', 'upsert_view']);
+  assert.equal(controller.hasPendingChanges(), false);
+
+  // 再次 flush 不得重复发送已落盘的 extraOps
+  await controller.flush();
+  assert.equal(attempts.length, 2);
+  controller.dispose();
+});
+
+test('setLocale aborts on save failure and resetAfterWorkspaceRestore clears stale deletedIds and bumps paneReloadKey', async () => {
+  const { useWorkspaceStore } = await import('../store/workspaceStore.ts');
+
+  let discarded = false;
+  useWorkspaceStore.setState({
+    locale: 'zh',
+    deletedIds: new Set(['same-page-id']),
+    paneReloadKey: { primary: 3, secondary: 2 },
+    pageReloadKey: 3,
+    flushHandlers: {
+      primary: async () => {
+        throw new Error('SAVE_FAILED');
+      },
+    },
+    discardHandlers: {
+      primary: () => {
+        discarded = true;
+      },
+    },
+  });
+
+  // 1. 保存失败时 setLocale 必须中止，不得切换语言触发编辑器重建
+  const origShowToast = useWorkspaceStore.getState().showToast;
+  useWorkspaceStore.setState({ showToast: () => {} });
+  try {
+    await useWorkspaceStore.getState().setLocale('en');
+    assert.equal(useWorkspaceStore.getState().locale, 'zh');
+
+    // 2. 恢复工作区后必须清空旧 deletedIds、调用 discard 并递增两窗格 paneReloadKey
+    const origInit = useWorkspaceStore.getState().init;
+    const origRefreshTrash = useWorkspaceStore.getState().refreshTrash;
+    useWorkspaceStore.setState({
+      init: async () => {},
+      refreshTrash: async () => {},
+    });
+    try {
+      await useWorkspaceStore.getState().resetAfterWorkspaceRestore();
+      const st = useWorkspaceStore.getState();
+      assert.equal(discarded, true);
+      assert.equal(st.deletedIds.size, 0);
+      assert.equal(st.paneReloadKey.primary, 4);
+      assert.equal(st.paneReloadKey.secondary, 3);
+      assert.equal(Object.keys(st.flushHandlers).length, 0);
+    } finally {
+      useWorkspaceStore.setState({ init: origInit, refreshTrash: origRefreshTrash });
+    }
+  } finally {
+    useWorkspaceStore.setState({ showToast: origShowToast });
+  }
+});

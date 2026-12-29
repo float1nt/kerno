@@ -544,7 +544,7 @@ pub fn execute_two_stage_view_query(conn: &Connection, spec: &ViewQuerySpec) -> 
 
 pub fn execute_board_view_query(conn: &Connection, spec: &BoardQuerySpec) -> Result<BoardQueryResult> {
     let t0 = Instant::now();
-    let limit_per_col = spec.per_column_limit.unwrap_or(30).clamp(1, 200);
+    let limit_per_col = spec.per_column_limit.unwrap_or(30).clamp(1, 10_000);
 
     let meta = execute_two_stage_view_query(
         conn,

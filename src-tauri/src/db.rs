@@ -1677,4 +1677,353 @@ mod tests {
         }
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn backup_restore_rejects_bad_payload_or_asset_failure_without_overwriting_existing_workspace() {
+        let (src_state, src_dir) = make_temp_state(false);
+        let (dst_state, dst_dir) = make_temp_state(false);
+        {
+            // 1. 源库：包含 1 个已引用小附件 + 1 个超 20 MiB（21 MiB）但 <= 50 MiB 的合法附件 + 1 个缺失附件引用
+            let mut src_conn = src_state.write_conn.lock().unwrap();
+            let mut src_clk = src_state.clock.lock().unwrap();
+            fs::write(src_state.assets_dir.join("small.bin"), vec![7u8; 512]).unwrap();
+            fs::write(src_state.assets_dir.join("large21m.bin"), vec![9u8; 21 * 1024 * 1024])
+                .unwrap();
+
+            let p_id = Uuid::now_v7().to_string();
+            let img1 = Uuid::now_v7().to_string();
+            let img2 = Uuid::now_v7().to_string();
+            let img_missing = Uuid::now_v7().to_string();
+            apply_ops(
+                &mut src_conn,
+                &mut src_clk,
+                &[
+                    MutationOp::UpsertBlock {
+                        id: p_id.clone(),
+                        parent_id: None,
+                        page_id: p_id.clone(),
+                        block_type: "page".into(),
+                        rank: "a0".into(),
+                        content: json!({ "title": "BACKUP" }),
+                        plain_text: "BACKUP".into(),
+                        mentions: vec![],
+                    },
+                    MutationOp::UpsertBlock {
+                        id: img1,
+                        parent_id: Some(p_id.clone()),
+                        page_id: p_id.clone(),
+                        block_type: "image".into(),
+                        rank: "a1".into(),
+                        content: json!({ "props": { "url": "/api/assets/small.bin" } }),
+                        plain_text: String::new(),
+                        mentions: vec![],
+                    },
+                    MutationOp::UpsertBlock {
+                        id: img2,
+                        parent_id: Some(p_id.clone()),
+                        page_id: p_id.clone(),
+                        block_type: "image".into(),
+                        rank: "a2".into(),
+                        content: json!({ "props": { "url": "/api/assets/large21m.bin" } }),
+                        plain_text: String::new(),
+                        mentions: vec![],
+                    },
+                    MutationOp::UpsertBlock {
+                        id: img_missing,
+                        parent_id: Some(p_id.clone()),
+                        page_id: p_id.clone(),
+                        block_type: "image".into(),
+                        rank: "a3".into(),
+                        content: json!({ "props": { "url": "/api/assets/ghost.bin" } }),
+                        plain_text: String::new(),
+                        mentions: vec![],
+                    },
+                ],
+                false,
+            )
+            .unwrap();
+
+            let backup =
+                crate::query_engine::export_workspace_json(&src_conn, Some(&src_state.assets_dir))
+                    .unwrap();
+            let exported_assets = backup["json_backup"]["assets"].as_array().unwrap();
+            assert_eq!(exported_assets.len(), 2, "21 MiB asset must be included up to 50 MiB cap");
+            let missing_assets = backup["scope"]["missing_assets"].as_array().unwrap();
+            assert_eq!(missing_assets.len(), 1);
+            assert_eq!(missing_assets[0]["filename"], "ghost.bin");
+
+            // 2. 目标库：已有页面 EXISTING 与原附件
+            let mut dst_conn = dst_state.write_conn.lock().unwrap();
+            let mut dst_clk = dst_state.clock.lock().unwrap();
+            let existing_id = Uuid::now_v7().to_string();
+            apply_ops(
+                &mut dst_conn,
+                &mut dst_clk,
+                &[MutationOp::UpsertBlock {
+                    id: existing_id.clone(),
+                    parent_id: None,
+                    page_id: existing_id.clone(),
+                    block_type: "page".into(),
+                    rank: "a0".into(),
+                    content: json!({ "title": "EXISTING" }),
+                    plain_text: "EXISTING".into(),
+                    mentions: vec![],
+                }],
+                false,
+            )
+            .unwrap();
+
+            // 2a. 未知版本 + 空 blocks 不得清空非空目标库
+            let unknown_ver = json!({ "schema_version": 99, "blocks": [] });
+            assert!(crate::query_engine::restore_workspace_json(
+                &mut dst_conn,
+                &dst_state.assets_dir,
+                &unknown_ver
+            )
+            .is_err());
+            let still_existing = crate::query_engine::load_page(&dst_conn, &existing_id).unwrap();
+            assert_eq!(still_existing.page.plain_text, "EXISTING");
+
+            // 2b. 损坏 Base64 附件必须报错并回滚，绝不静默跳过
+            let mut bad_b64 = backup.clone();
+            bad_b64["json_backup"]["assets"][0]["data_base64"] = json!("!!!not-base64!!!");
+            assert!(crate::query_engine::restore_workspace_json(
+                &mut dst_conn,
+                &dst_state.assets_dir,
+                &bad_b64
+            )
+            .is_err());
+            assert_eq!(
+                crate::query_engine::load_page(&dst_conn, &existing_id)
+                    .unwrap()
+                    .page
+                    .plain_text,
+                "EXISTING"
+            );
+
+            // 2c. 附件目标路径不可用（用普通文件阻断目录创建）时，数据库事务必须回滚，原页面仍为 EXISTING
+            let blocked_assets = dst_dir.join("blocked_assets_file");
+            fs::write(&blocked_assets, b"not a directory").unwrap();
+            assert!(crate::query_engine::restore_workspace_json(
+                &mut dst_conn,
+                &blocked_assets,
+                &backup
+            )
+            .is_err());
+            let after_blocked = crate::query_engine::load_page(&dst_conn, &existing_id).unwrap();
+            assert_eq!(after_blocked.page.plain_text, "EXISTING");
+        }
+        let _ = fs::remove_dir_all(&src_dir);
+        let _ = fs::remove_dir_all(&dst_dir);
+    }
+
+    #[test]
+    fn restore_resets_history_boundary_so_pre_restore_undo_is_blocked_while_post_restore_undo_works() {
+        let (state, dir) = make_temp_state(false);
+        {
+            let mut conn = state.write_conn.lock().unwrap();
+            let mut clk = state.clock.lock().unwrap();
+
+            let pid = Uuid::now_v7().to_string();
+            apply_ops(
+                &mut conn,
+                &mut clk,
+                &[MutationOp::UpsertBlock {
+                    id: pid.clone(),
+                    parent_id: None,
+                    page_id: pid.clone(),
+                    block_type: "page".into(),
+                    rank: "a0".into(),
+                    content: json!({ "title": "BACKUP" }),
+                    plain_text: "BACKUP".into(),
+                    mentions: vec![],
+                }],
+                true,
+            )
+            .unwrap();
+
+            let backup =
+                crate::query_engine::export_workspace_json(&conn, Some(&state.assets_dir)).unwrap();
+
+            // 恢复前连续改名 LATER-1 -> LATER-2
+            apply_ops(
+                &mut conn,
+                &mut clk,
+                &[MutationOp::UpsertBlock {
+                    id: pid.clone(),
+                    parent_id: None,
+                    page_id: pid.clone(),
+                    block_type: "page".into(),
+                    rank: "a0".into(),
+                    content: json!({ "title": "LATER-1" }),
+                    plain_text: "LATER-1".into(),
+                    mentions: vec![],
+                }],
+                true,
+            )
+            .unwrap();
+            let tx_later2 = apply_ops(
+                &mut conn,
+                &mut clk,
+                &[MutationOp::UpsertBlock {
+                    id: pid.clone(),
+                    parent_id: None,
+                    page_id: pid.clone(),
+                    block_type: "page".into(),
+                    rank: "a0".into(),
+                    content: json!({ "title": "LATER-2" }),
+                    plain_text: "LATER-2".into(),
+                    mentions: vec![],
+                }],
+                true,
+            )
+            .unwrap();
+
+            // 覆盖恢复回 BACKUP
+            crate::query_engine::restore_workspace_json(&mut conn, &state.assets_dir, &backup)
+                .unwrap();
+            assert_eq!(
+                crate::query_engine::load_page(&conn, &pid).unwrap().page.plain_text,
+                "BACKUP"
+            );
+
+            // 恢复前的事务 tx_later2 绝对不可再撤销
+            assert!(undo_tx(&mut conn, &mut clk, &tx_later2.tx_id).is_err());
+            assert_eq!(
+                crate::query_engine::load_page(&conn, &pid).unwrap().page.plain_text,
+                "BACKUP"
+            );
+
+            // 恢复后新建的操作仍可正常撤销
+            let tx_post = apply_ops(
+                &mut conn,
+                &mut clk,
+                &[MutationOp::UpsertBlock {
+                    id: pid.clone(),
+                    parent_id: None,
+                    page_id: pid.clone(),
+                    block_type: "page".into(),
+                    rank: "a0".into(),
+                    content: json!({ "title": "POST-RESTORE" }),
+                    plain_text: "POST-RESTORE".into(),
+                    mentions: vec![],
+                }],
+                true,
+            )
+            .unwrap();
+            assert_eq!(
+                crate::query_engine::load_page(&conn, &pid).unwrap().page.plain_text,
+                "POST-RESTORE"
+            );
+            undo_tx(&mut conn, &mut clk, &tx_post.tx_id).unwrap();
+            assert_eq!(
+                crate::query_engine::load_page(&conn, &pid).unwrap().page.plain_text,
+                "BACKUP"
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn workspace_markdown_export_preserves_normal_page_tables_and_closed_toggles() {
+        let (state, dir) = make_temp_state(false);
+        {
+            let mut conn = state.write_conn.lock().unwrap();
+            let mut clk = state.clock.lock().unwrap();
+            let md = "# 水果价格页\n\n| Fruit | Price |\n| --- | --- |\n| Kiwi | 2345 |\n\n<details><summary>更多详情</summary>\n\n折叠内文本\n\n</details>\n";
+            import_markdown_files(
+                &mut conn,
+                &mut clk,
+                &state.assets_dir,
+                &[MarkdownImportFile {
+                    path: "fruit.md".into(),
+                    content: md.into(),
+                }],
+                &[],
+            )
+            .unwrap();
+
+            let exp = crate::markdown_io::export_markdown_directory(
+                &conn,
+                &state.assets_dir,
+                &state.exports_dir,
+            )
+            .unwrap();
+            assert_eq!(exp.page_count, 1);
+            let exported_md =
+                fs::read_to_string(Path::new(&exp.export_dir).join(&exp.files[0])).unwrap();
+            assert!(exported_md.contains("| Fruit | Price |"));
+            assert!(exported_md.contains("| Kiwi | 2345 |"));
+            assert!(exported_md.contains("<details><summary>更多详情</summary>"));
+            assert!(exported_md.contains("</details>"));
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn board_view_single_column_loads_beyond_200_cards() {
+        let (state, dir) = make_temp_state(false);
+        {
+            let mut conn = state.write_conn.lock().unwrap();
+            let db_id = Uuid::now_v7().to_string();
+            let prop_id = "p_status".to_string();
+            let now = chrono::Utc::now().timestamp_millis();
+            let tx = conn.transaction().unwrap();
+            tx.execute(
+                "INSERT INTO blocks (id, parent_id, page_id, type, rank, content, plain_text, created_at, updated_at, hlc)
+                 VALUES (?1, NULL, ?1, 'database', 'a0', '{\"title\":\"看板201\"}', '看板201', ?2, ?2, 'h0')",
+                rusqlite::params![db_id, now],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO property_defs (id, db_id, name, prop_type, config, rank, updated_at, hlc)
+                 VALUES (?1, ?2, '状态', 'select', '{\"options\":[{\"id\":\"todo\",\"label\":\"待办\",\"color\":\"#eee\"}]}', 'a0', ?3, 'h0')",
+                rusqlite::params![prop_id, db_id, now],
+            )
+            .unwrap();
+            {
+                let mut ins_blk = tx
+                    .prepare(
+                        "INSERT INTO blocks (id, parent_id, page_id, type, rank, content, plain_text, created_at, updated_at, hlc)
+                         VALUES (?1, ?2, ?1, 'page', ?3, ?4, ?5, ?6, ?6, 'h1')",
+                    )
+                    .unwrap();
+                let mut ins_val = tx
+                    .prepare(
+                        "INSERT INTO property_values (block_id, db_id, prop_id, item_key, val_text, val_num, val_date_end, hlc)
+                         VALUES (?1, ?2, ?3, '', 'todo', NULL, NULL, 'h1')",
+                    )
+                    .unwrap();
+                for i in 0..201usize {
+                    let rid = format!("card_{:03}", i);
+                    let rk = format!("r{:03}", i);
+                    let title = format!("卡片{:03}", i);
+                    let content = format!("{{\"title\":\"{}\"}}", title);
+                    ins_blk
+                        .execute(rusqlite::params![rid, db_id, rk, content, title, now])
+                        .unwrap();
+                    ins_val
+                        .execute(rusqlite::params![rid, db_id, prop_id])
+                        .unwrap();
+                }
+            }
+            tx.commit().unwrap();
+
+            let res = crate::query_compiler::execute_board_view_query(
+                &conn,
+                &crate::models::BoardQuerySpec {
+                    db_id: db_id.clone(),
+                    group_prop_id: prop_id,
+                    filter: None,
+                    sorts: vec![],
+                    per_column_limit: Some(210),
+                },
+            )
+            .unwrap();
+            assert_eq!(res.columns[0].total, 201);
+            assert_eq!(res.columns[0].rows.len(), 201);
+            assert_eq!(res.columns[0].rows[200].block.plain_text, "卡片200");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

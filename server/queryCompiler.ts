@@ -421,7 +421,7 @@ export function executeTwoStageViewQuery(db: DatabaseSync, spec: ViewQuerySpec):
  */
 export function executeBoardViewQuery(db: DatabaseSync, spec: BoardQuerySpec): BoardQueryResult {
   const t0 = performance.now();
-  const limitPerCol = Math.min(Math.max(spec.per_column_limit ?? 30, 1), 200);
+  const limitPerCol = Math.min(Math.max(spec.per_column_limit ?? 30, 1), 10_000);
 
   const metaRes = executeTwoStageViewQuery(db, {
     db_id: spec.db_id,

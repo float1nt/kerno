@@ -129,6 +129,7 @@ function InnerBlockNoteEditor({
   const bumpDbVersion = useWorkspaceStore((s) => s.bumpDbVersion);
   const updatePageMeta = useWorkspaceStore((s) => s.updatePageMeta);
   const registerFlushHandler = useWorkspaceStore((s) => s.registerFlushHandler);
+  const registerDiscardHandler = useWorkspaceStore((s) => s.registerDiscardHandler);
   const registerEditorActions = useWorkspaceStore((s) => s.registerEditorActions);
   const setActiveBreadcrumb = useWorkspaceStore((s) => s.setActiveBreadcrumb);
   const selectItem = useWorkspaceStore((s) => s.selectItem);
@@ -528,6 +529,8 @@ function InnerBlockNoteEditor({
   const controllerRef = useRef<PageSyncController | null>(null);
   const titleTimerRef = useRef<number | null>(null);
   const pendingMetaRef = useRef<{ title: string; icon: string } | null>(null);
+  const titleInFlightRef = useRef<Promise<boolean> | null>(null);
+  const titleLastErrorRef = useRef<unknown>(null);
 
   const flushTitleNow = useCallback(
     async (throwOnError = false) => {
@@ -535,34 +538,70 @@ function InnerBlockNoteEditor({
         window.clearTimeout(titleTimerRef.current);
         titleTimerRef.current = null;
       }
-      const pending = pendingMetaRef.current;
-      if (!pending) return;
-      pendingMetaRef.current = null;
-      if (useWorkspaceStore.getState().deletedIds.has(page.id)) return;
 
-      setSaveStatus('saving', undefined, paneId);
-      try {
-        await apiClient.applyOps(
-          [
-            {
-              op: 'upsert_block',
-              id: page.id,
-              parent_id: page.parent_id,
-              page_id: page.page_id,
-              type: 'page',
-              rank: page.rank,
-              content: { ...page.content, title: pending.title || t.untitledPage, icon: pending.icon },
-              plain_text: pending.title || t.untitledPage,
-              mentions: [],
-            },
-          ],
-          false,
-        );
-        setSaveStatus('saved', 1, paneId);
-      } catch (err) {
-        pendingMetaRef.current = pending;
-        setSaveStatus('error', undefined, paneId);
-        if (throwOnError) throw err;
+      while (true) {
+        if (titleInFlightRef.current) {
+          const ok = await titleInFlightRef.current;
+          if (!ok) {
+            if (throwOnError) {
+              throw titleLastErrorRef.current ?? new Error('Failed to save page title');
+            }
+            return;
+          }
+          continue;
+        }
+
+        const pending = pendingMetaRef.current;
+        if (!pending) return;
+        pendingMetaRef.current = null;
+        if (useWorkspaceStore.getState().deletedIds.has(page.id)) return;
+
+        titleLastErrorRef.current = null;
+        setSaveStatus('saving', undefined, paneId);
+        const task = (async (): Promise<boolean> => {
+          try {
+            await apiClient.applyOps(
+              [
+                {
+                  op: 'upsert_block',
+                  id: page.id,
+                  parent_id: page.parent_id,
+                  page_id: page.page_id,
+                  type: 'page',
+                  rank: page.rank,
+                  content: {
+                    ...page.content,
+                    title: pending.title || t.untitledPage,
+                    icon: pending.icon,
+                  },
+                  plain_text: pending.title || t.untitledPage,
+                  mentions: [],
+                },
+              ],
+              false,
+            );
+            if (!pendingMetaRef.current) {
+              setSaveStatus('saved', 1, paneId);
+            }
+            return true;
+          } catch (err) {
+            if (!pendingMetaRef.current) {
+              pendingMetaRef.current = pending;
+            }
+            titleLastErrorRef.current = err;
+            setSaveStatus('error', undefined, paneId);
+            return false;
+          }
+        })();
+        titleInFlightRef.current = task;
+        const ok = await task;
+        titleInFlightRef.current = null;
+        if (!ok) {
+          if (throwOnError) {
+            throw titleLastErrorRef.current ?? new Error('Failed to save page title');
+          }
+          return;
+        }
       }
     },
     [page.id, page.parent_id, page.page_id, page.rank, page.content, paneId, setSaveStatus, t.untitledPage],
@@ -586,6 +625,15 @@ function InnerBlockNoteEditor({
     );
     controllerRef.current = controller;
 
+    registerDiscardHandler(() => {
+      if (titleTimerRef.current !== null) {
+        window.clearTimeout(titleTimerRef.current);
+        titleTimerRef.current = null;
+      }
+      pendingMetaRef.current = null;
+      controller.dispose();
+    }, paneId);
+
     registerFlushHandler(async () => {
       if (useWorkspaceStore.getState().deletedIds.has(page.id)) {
         if (titleTimerRef.current !== null) {
@@ -600,7 +648,7 @@ function InnerBlockNoteEditor({
     }, paneId);
 
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (pendingMetaRef.current || controller.hasPendingChanges()) {
+      if (pendingMetaRef.current || titleInFlightRef.current || controller.hasPendingChanges()) {
         e.preventDefault();
         e.returnValue = '';
       }
@@ -615,6 +663,7 @@ function InnerBlockNoteEditor({
         window.clearTimeout(titleTimerRef.current);
         titleTimerRef.current = null;
       }
+      registerDiscardHandler(null, paneId);
       registerFlushHandler(null, paneId);
       controller.dispose();
     };
@@ -627,6 +676,7 @@ function InnerBlockNoteEditor({
     refreshNav,
     notifyContainersDeleted,
     notifyContainersRestored,
+    registerDiscardHandler,
     registerFlushHandler,
     flushTitleNow,
   ]);

@@ -378,12 +378,17 @@ export function markRunStartFailed(
   };
 }
 
-/** 仅在快照持久化完成后释放 `run_id -> thread_id` 映射 */
+/** 仅在快照持久化完成后释放 `run_id -> thread_id` 映射；若该运行仍在 `running` 状态，绝不提前释放 */
 export function releaseFinishedRunMapping(
   state: AgentSessionStoreState,
   runId: string,
 ): AgentSessionStoreState {
-  if (!(runId in state.runToThread)) return state;
+  const ownerThreadId = state.runToThread[runId];
+  if (!ownerThreadId) return state;
+  const liveRun = state.threadsById[ownerThreadId]?.runs.find((r) => r.id === runId);
+  if (liveRun && liveRun.status === 'running') {
+    return state;
+  }
   const nextMap = { ...state.runToThread };
   delete nextMap[runId];
   return {

@@ -99,7 +99,7 @@ export function TopbarExportMenu() {
   if (!activeId) return null;
 
   const buildCurrentPageMarkdown = async () => {
-    await flushActiveEditor();
+    if (!(await flushActiveEditor())) return null;
     const bundle = await apiClient.loadPage(activeId);
     const meta = bundle.page.content as { title?: string };
     const title = meta.title || bundle.page.plain_text || t.untitledPage;
@@ -112,7 +112,9 @@ export function TopbarExportMenu() {
     setOpen(false);
     setBusy(true);
     try {
-      const { title, md } = await buildCurrentPageMarkdown();
+      const built = await buildCurrentPageMarkdown();
+      if (!built) return;
+      const { title, md } = built;
       const stem = sanitizeFileStem(title, 'kerno-page');
       const savedPath = await apiClient.saveTextExport(
         `${stem}.md`,
@@ -134,8 +136,9 @@ export function TopbarExportMenu() {
     setOpen(false);
     setBusy(true);
     try {
-      const { md } = await buildCurrentPageMarkdown();
-      await navigator.clipboard.writeText(md);
+      const built = await buildCurrentPageMarkdown();
+      if (!built) return;
+      await navigator.clipboard.writeText(built.md);
       showToast(locale === 'zh' ? '已复制 Markdown 到剪贴板' : 'Copied Markdown');
     } catch {
       showToast(t.toastCopyFailed);
@@ -153,7 +156,7 @@ export function TopbarExportMenu() {
     setOpen(false);
     setBusy(true);
     try {
-      await flushActiveEditor();
+      if (!(await flushActiveEditor())) return;
       const res = await apiClient.exportDatabaseMarkdown(activeId);
       if (res) {
         showToast(
@@ -173,7 +176,7 @@ export function TopbarExportMenu() {
     setOpen(false);
     setBusy(true);
     try {
-      await flushActiveEditor();
+      if (!(await flushActiveEditor())) return;
       // 分批拉取数据库全部记录，杜绝超过 10,000 条时静默截断
       const PAGE_SIZE = 2000;
       const first = await apiClient.queryDatabaseView({

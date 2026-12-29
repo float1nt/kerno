@@ -96,6 +96,55 @@ export function exportDatabaseMarkdownDirectory(
     }
   }
 
+  const exportAssetsDir = path.join(exportRoot, 'assets');
+  const copiedAssets = new Set<string>();
+  const copyAssetAndGetRel = (assetUrl: string, mdAbsPath: string): string => {
+    const match = /^\/api\/assets\/([a-zA-Z0-9._-]+)$/.exec(assetUrl.trim());
+    if (!match) return assetUrl;
+    const filename = path.basename(match[1]);
+    const srcFile = path.join(assetsDir, filename);
+    const dstFile = assertInsideRoot(exportRoot, path.join(exportAssetsDir, filename));
+    if (fs.existsSync(srcFile)) {
+      fs.mkdirSync(exportAssetsDir, { recursive: true });
+      if (!copiedAssets.has(filename)) {
+        fs.copyFileSync(srcFile, dstFile);
+        copiedAssets.add(filename);
+      }
+      const rel = path.relative(path.dirname(mdAbsPath), dstFile).split(path.sep).join('/');
+      return rel.startsWith('.') ? rel : `./${rel}`;
+    }
+    return assetUrl;
+  };
+
+  const renderInline = (inlineContent: unknown, mdAbsPath: string): string => {
+    if (!Array.isArray(inlineContent)) return '';
+    const out: string[] = [];
+    for (const item of inlineContent) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      if (obj.type === 'text' && typeof obj.text === 'string') {
+        let txt = obj.text;
+        const styles = (obj.styles ?? {}) as Record<string, unknown>;
+        if (styles.code) txt = `\`${txt}\``;
+        if (styles.bold) txt = `**${txt}**`;
+        if (styles.italic) txt = `*${txt}*`;
+        if (styles.strike) txt = `~~${txt}~~`;
+        out.push(txt);
+      } else if (obj.type === 'link') {
+        const label = renderInline(obj.content, mdAbsPath) || String(obj.href || '');
+        const href = copyAssetAndGetRel(String(obj.href || ''), mdAbsPath);
+        out.push(`[${label}](${href})`);
+      } else if (obj.type === 'pageMention') {
+        const props = (obj.props ?? {}) as { title?: string };
+        out.push(`[[${props.title || '无标题'}]]`);
+      } else if (obj.type === 'inlineMath') {
+        const latex = String((obj.props as { latex?: string } | undefined)?.latex || '').trim();
+        if (latex) out.push(`$${latex}$`);
+      }
+    }
+    return out.join('');
+  };
+
   const headers = ['标题', ...first.property_defs.map((p) => p.name)];
   const escMd = (v: string) => v.replace(/\|/g, '\\|').replace(/\n/g, ' ');
   const escCsv = (v: string) =>
@@ -126,10 +175,54 @@ export function exportDatabaseMarkdownDirectory(
 
     const bodyLines: string[] = [`# ${rowTitle}`, ''];
     const walk = (pid: string, depth: number) => {
+      const indent = '  '.repeat(depth);
       for (const blk of byParent.get(pid) ?? []) {
         if (blk.type === 'page' || blk.type === 'database') continue;
-        if (blk.plain_text.trim()) {
-          bodyLines.push(`${'  '.repeat(depth)}${blk.plain_text}`);
+        if (blk.type === 'image') {
+          const props = (blk.content as { props?: { url?: string; caption?: string } }).props;
+          if (props?.url) {
+            const relUrl = copyAssetAndGetRel(props.url, abs);
+            bodyLines.push(`${indent}![${props.caption || ''}](${relUrl})`);
+            bodyLines.push('');
+          }
+          continue;
+        }
+        const inlineMd =
+          'inlineContent' in blk.content
+            ? renderInline((blk.content as { inlineContent?: unknown }).inlineContent, abs)
+            : blk.plain_text;
+        if (blk.type === 'heading') {
+          const lvl = Math.min(
+            6,
+            Math.max(1, Number((blk.content as { props?: { level?: number } }).props?.level ?? 2)),
+          );
+          bodyLines.push(`${'#'.repeat(lvl)} ${inlineMd}`);
+          bodyLines.push('');
+        } else if (blk.type === 'bulletListItem') {
+          bodyLines.push(`${indent}- ${inlineMd}`);
+        } else if (blk.type === 'numberedListItem') {
+          bodyLines.push(`${indent}1. ${inlineMd}`);
+        } else if (blk.type === 'checkListItem') {
+          const checked = Boolean((blk.content as { props?: { checked?: boolean } }).props?.checked);
+          bodyLines.push(`${indent}- [${checked ? 'x' : ' '}] ${inlineMd}`);
+        } else if (blk.type === 'codeBlock') {
+          const lang = String((blk.content as { props?: { language?: string } }).props?.language || '');
+          bodyLines.push(`${indent}\`\`\`${lang}`);
+          bodyLines.push(blk.plain_text);
+          bodyLines.push(`${indent}\`\`\``);
+          bodyLines.push('');
+        } else if (blk.type === 'quote') {
+          bodyLines.push(`${indent}> ${inlineMd}`);
+          bodyLines.push('');
+        } else if (blk.type === 'toggle') {
+          bodyLines.push(`${indent}<details><summary>${inlineMd}</summary>`);
+          bodyLines.push('');
+          walk(blk.id, depth + 1);
+          bodyLines.push(`${indent}</details>`);
+          bodyLines.push('');
+          continue;
+        } else if (inlineMd.trim()) {
+          bodyLines.push(`${indent}${inlineMd}`);
           bodyLines.push('');
         }
         walk(blk.id, depth + 1);
@@ -142,6 +235,22 @@ export function exportDatabaseMarkdownDirectory(
     const vals = first.property_defs.map((p) => {
       const c = row.properties[p.id];
       if (!c) return '';
+      if (p.prop_type === 'select') {
+        return p.config.options?.find((o) => o.id === c.text)?.label ?? c.text ?? '';
+      }
+      if (p.prop_type === 'multi_select') {
+        return (c.multi ?? [])
+          .map((id) => p.config.options?.find((o) => o.id === id)?.label ?? id)
+          .join(', ');
+      }
+      if (p.prop_type === 'date') {
+        if (c.num === null) return '';
+        const start = new Date(c.num).toISOString().slice(0, 10);
+        if (c.date_end !== null && c.date_end !== c.num) {
+          return `${start} ~ ${new Date(c.date_end).toISOString().slice(0, 10)}`;
+        }
+        return start;
+      }
       if (p.prop_type === 'number') return c.num !== null ? String(c.num) : '';
       if (p.prop_type === 'checkbox') return c.num === 1 ? 'true' : 'false';
       if (p.prop_type === 'relation') return (c.relations ?? []).map((r) => r.target_title).join(', ');
@@ -162,13 +271,12 @@ export function exportDatabaseMarkdownDirectory(
   );
   files.push(indexCsv);
 
-  void assetsDir;
   return {
     export_dir: exportRoot,
     exported_at: now.toISOString(),
     page_count: rows.length,
     database_count: 1,
-    asset_count: 0,
+    asset_count: copiedAssets.size,
     files,
   };
 }
@@ -330,12 +438,38 @@ export function exportMarkdownDirectory(
 
     if (node.type === 'database') {
       dbCount++;
-      const viewRes = queryEngine.queryDatabaseView({
+      const DB_EXPORT_PAGE_SIZE = 2000;
+      const firstBatch = queryEngine.queryDatabaseView({
         db_id: node.id,
         sorts: [],
-        limit: 10000,
+        limit: DB_EXPORT_PAGE_SIZE,
         offset: 0,
       });
+      const allDbRows = [...firstBatch.rows];
+      const seenDbRowIds = new Set(allDbRows.map((r) => r.block.id));
+      let dbOffset = allDbRows.length;
+      while (allDbRows.length < firstBatch.total) {
+        const batch = queryEngine.queryDatabaseView({
+          db_id: node.id,
+          sorts: [],
+          limit: DB_EXPORT_PAGE_SIZE,
+          offset: dbOffset,
+        });
+        if (batch.rows.length === 0) break;
+        dbOffset += batch.rows.length;
+        for (const r of batch.rows) {
+          if (!seenDbRowIds.has(r.block.id)) {
+            seenDbRowIds.add(r.block.id);
+            allDbRows.push(r);
+          }
+        }
+      }
+      if (allDbRows.length !== firstBatch.total) {
+        throw new Error(
+          `Incomplete database export for ${node.id}: expected ${firstBatch.total} rows, got ${allDbRows.length}`,
+        );
+      }
+      const viewRes = { ...firstBatch, rows: allDbRows };
 
       const headers = ['标题', ...viewRes.property_defs.map((p) => p.name)];
       const escapeMdCell = (v: string) => v.replace(/\|/g, '\\|').replace(/\n/g, ' ');

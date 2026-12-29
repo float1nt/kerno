@@ -24,6 +24,7 @@ export class PageSyncController {
   private dirty = false;
   private disposed = false;
   private lastError: unknown = null;
+  private pendingExtraOps: MutationOp[] = [];
 
   constructor(
     public readonly pageId: string,
@@ -41,7 +42,7 @@ export class PageSyncController {
   }
 
   public hasPendingChanges(): boolean {
-    return this.dirty || this.inFlight !== null;
+    return this.dirty || this.inFlight !== null || this.pendingExtraOps.length > 0;
   }
 
   public markDirty() {
@@ -61,31 +62,35 @@ export class PageSyncController {
   /**
    * 强制落盘；可选传入 extraOps（如 /内嵌数据库 的默认列与视图），
    * 与本次树 Diff 操作合并为单次 SQLite 原子事务提交。
-   * 仅当全部待写入内容确认落盘时才 resolve；若写入失败则 reject，绝不提前假装成功。
+   * - extraOps 仅在 applyOps 真正成功后才会出队，写入失败后重试绝不丢失配套列/视图；
+   * - 每次 await 结束后都会重新检查 this.inFlight、this.dirty 与 pendingExtraOps，
+   *   即使自动保存先启动、期间用户继续输入触发了第二笔写入，也会等到全部最新内容落盘才返回。
    */
   public async flush(extraOps: MutationOp[] = []): Promise<void> {
     this.clearTimers();
-    let pendingExtra = extraOps;
+    if (extraOps.length > 0) {
+      this.pendingExtraOps.push(...extraOps);
+    }
 
     while (true) {
       if (this.inFlight) {
         const ok = await this.inFlight;
-        if (!ok && !this.dirty && pendingExtra.length === 0) {
+        if (!ok) {
           throw this.lastError ?? new Error('Failed to save page changes');
         }
+        // 前一笔在途写刚结束时，finally 可能已立即续启下一笔 inFlight，必须回到循环顶部继续检查
+        continue;
       }
 
-      if (!this.dirty && pendingExtra.length === 0) {
+      if (!this.dirty && this.pendingExtraOps.length === 0) {
         return;
       }
 
-      const opsToSend = pendingExtra;
-      pendingExtra = [];
-      const ok = await this.runSingleSave(opsToSend, true);
+      const ok = await this.runSingleSave(true);
       if (!ok) {
         throw this.lastError ?? new Error('Failed to save page changes');
       }
-      // 若保存期间用户继续输入导致 this.dirty 再次变 true，循环会继续冲刷最新内容
+      // 若保存期间用户继续输入导致 this.dirty 再次变 true 或已有新 inFlight，循环会继续冲刷最新内容
     }
   }
 
@@ -96,8 +101,8 @@ export class PageSyncController {
 
   private triggerSave() {
     this.clearTimers();
-    if (!this.inFlight && this.dirty && !this.disposed) {
-      void this.runSingleSave([], true);
+    if (!this.inFlight && (this.dirty || this.pendingExtraOps.length > 0) && !this.disposed) {
+      void this.runSingleSave(true);
     }
   }
 
@@ -107,16 +112,13 @@ export class PageSyncController {
     this.retryDelayMs = Math.min(this.retryDelayMs * 2, 15000);
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
-      if (!this.disposed && this.dirty && !this.inFlight) {
-        void this.runSingleSave([], true);
+      if (!this.disposed && (this.dirty || this.pendingExtraOps.length > 0) && !this.inFlight) {
+        void this.runSingleSave(true);
       }
     }, delay);
   }
 
-  private async runSingleSave(
-    extraOps: MutationOp[] = [],
-    allowAutoRetry = true,
-  ): Promise<boolean> {
+  private async runSingleSave(allowAutoRetry = true): Promise<boolean> {
     this.clearRetryTimer();
     this.dirty = false;
     this.lastError = null;
@@ -127,6 +129,8 @@ export class PageSyncController {
       this.baseline,
       this.recentlyDeletedContainers,
     );
+    const extraBatchCount = this.pendingExtraOps.length;
+    const extraOps = extraBatchCount > 0 ? this.pendingExtraOps.slice(0, extraBatchCount) : [];
     const ops = extraOps.length > 0 ? [...diffOps, ...extraOps] : diffOps;
 
     if (ops.length === 0) {
@@ -162,9 +166,12 @@ export class PageSyncController {
         // 页内富文本 Undo 由 ProseMirror 自身负责，落盘时 recordUndo = false
         await this.applyOpsFn(ops, false);
         this.baseline = nextBaseline;
+        if (extraBatchCount > 0) {
+          this.pendingExtraOps.splice(0, extraBatchCount);
+        }
         this.retryDelayMs = 1500;
         succeeded = true;
-        if (!this.dirty) {
+        if (!this.dirty && this.pendingExtraOps.length === 0) {
           this.onStatus('saved', ops.length);
         }
         if (touchedContainer) {
@@ -186,10 +193,10 @@ export class PageSyncController {
       return await task;
     } finally {
       this.inFlight = null;
-      if (!this.disposed && this.dirty) {
+      if (!this.disposed && (this.dirty || this.pendingExtraOps.length > 0)) {
         if (succeeded) {
-          // 保存成功期间有新输入，立即续写一轮
-          void this.runSingleSave([], allowAutoRetry);
+          // 保存成功期间有新输入或新 extraOps，立即续写一轮
+          void this.runSingleSave(allowAutoRetry);
         } else if (allowAutoRetry) {
           // 写入失败采用退避重试，绝不无间隔死循环
           this.scheduleRetry();

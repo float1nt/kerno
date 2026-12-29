@@ -286,6 +286,19 @@ export function AgentDrawer() {
     };
   }, [commitSessionState, persistThreadRuntime]);
 
+  useEffect(() => {
+    const onWorkspaceRestored = () => {
+      initializedHistoryRef.current = false;
+      setPersistErrorMap({});
+      setThreads([]);
+      setHistoryOpen(false);
+      commitSessionState(() => createInitialSessionState());
+      void refreshThreads();
+    };
+    window.addEventListener('kerno:workspace-restored', onWorkspaceRestored);
+    return () => window.removeEventListener('kerno:workspace-restored', onWorkspaceRestored);
+  }, [commitSessionState, refreshThreads]);
+
   const activeThread = sessionState.activeThreadId
     ? sessionState.threadsById[sessionState.activeThreadId] ?? null
     : null;
@@ -531,7 +544,7 @@ export function AgentDrawer() {
       return;
     }
 
-    await flushActiveEditor();
+    if (!(await flushActiveEditor())) return;
 
     const now = Date.now();
     const curState = sessionStateRef.current;
@@ -646,7 +659,7 @@ export function AgentDrawer() {
     if (!run.changes || run.changes.tx_ids.length === 0 || run.undone) return;
     setUndoingRunId(run.id);
     try {
-      await flushActiveEditor();
+      if (!(await flushActiveEditor())) return;
       const res = await apiClient.undoAgentRun(run.id, run.changes.tx_ids);
       let updatedThread: AgentThreadRuntime | null = null;
       commitSessionState((prev) => {
@@ -687,7 +700,7 @@ export function AgentDrawer() {
     if (!activeId || activeType !== 'page' || !run.text.trim() || run.inserted) return;
     setInsertingRunId(run.id);
     try {
-      await flushActiveEditor();
+      if (!(await flushActiveEditor())) return;
       const res = await apiClient.insertAgentDraft(activeId, run.text.trim(), run.id);
       let updatedThread: AgentThreadRuntime | null = null;
       commitSessionState((prev) => {
@@ -853,7 +866,9 @@ export function AgentDrawer() {
                       className="subtle-btn"
                       onClick={() => {
                         const lastRun = activeThread.runs[activeThread.runs.length - 1];
-                        void persistThreadRuntime(activeThread, lastRun?.id);
+                        const releaseId =
+                          lastRun && lastRun.status !== 'running' ? lastRun.id : undefined;
+                        void persistThreadRuntime(activeThread, releaseId);
                       }}
                     >
                       {locale === 'zh' ? '重试保存' : 'Retry save'}

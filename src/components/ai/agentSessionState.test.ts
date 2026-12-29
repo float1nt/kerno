@@ -346,3 +346,56 @@ test('delayed stale load snapshot cannot overwrite a run that finished and relea
   );
   assert.equal(state.threadsById['thr-B'], undefined);
 });
+
+test('retrying snapshot save mid-run does not release runToThread mapping until run finishes', () => {
+  let state = createInitialSessionState();
+  state = registerStartedRun(state, {
+    threadId: 'thr-retry',
+    title: '重试测试',
+    provider: 'agy',
+    model: 'gemini-3-pro',
+    effort: 'medium',
+    targetId: 'page-1',
+    targetType: 'page',
+    targetTitle: '文档1',
+    run: makeRun('run-retry', '流式生成'),
+    now: 5000,
+  }).state;
+
+  // 1. 收到第一段流式输出
+  state = applyStreamEventToState(
+    state,
+    { run_id: 'run-retry', kind: 'text', text: '第一段' },
+    5100,
+  ).state;
+
+  // 2. 运行中重试保存成功，即便误传 runId，releaseFinishedRunMapping 也绝不能提前释放 running 映射
+  state = releaseFinishedRunMapping(state, 'run-retry');
+  assert.equal(state.runToThread['run-retry'], 'thr-retry');
+
+  // 3. 后续流式文本与 finished 事件仍完整落入该运行
+  state = applyStreamEventToState(
+    state,
+    { run_id: 'run-retry', kind: 'text', text: ' + 第二段' },
+    5200,
+  ).state;
+  const fin = applyStreamEventToState(
+    state,
+    {
+      run_id: 'run-retry',
+      kind: 'finished',
+      session_id: 'sess-retry',
+      exit_code: 0,
+      cancelled: false,
+      has_error: false,
+    },
+    5300,
+  );
+  state = fin.state;
+  assert.equal(fin.finishedThread?.runs[0].status, 'done');
+  assert.equal(fin.finishedThread?.runs[0].text, '第一段 + 第二段');
+
+  // 4. 运行结束后再调用释放才真正清理映射
+  state = releaseFinishedRunMapping(state, 'run-retry');
+  assert.equal(state.runToThread['run-retry'], undefined);
+});

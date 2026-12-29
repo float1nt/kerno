@@ -6,7 +6,12 @@ import path from 'node:path';
 import { v7 as uuidv7 } from 'uuid';
 import { generateNKeysBetween } from 'fractional-indexing';
 import { openWorkspace } from './db.ts';
-import { exportMarkdownDirectory, importMarkdownFiles, sanitizeFilename } from './markdownIO.ts';
+import {
+  exportDatabaseMarkdownDirectory,
+  exportMarkdownDirectory,
+  importMarkdownFiles,
+  sanitizeFilename,
+} from './markdownIO.ts';
 
 test('page_id boundary isolates sub-page blocks and MoveBlock stops at page boundary', () => {
   const ws = openWorkspace(':memory:', false);
@@ -446,4 +451,91 @@ test('upsert_property_def migrates existing values atomically across column type
   assert.equal(leftoverLinks.cnt, 0);
 
   ws.close();
+});
+
+test('Web exportDatabaseMarkdownDirectory exports UTC dates and copies referenced assets', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kerno-web-db-export-'));
+  const dbPath = path.join(tmpDir, 'test.db');
+  const ws = openWorkspace(dbPath, false);
+
+  try {
+    const dbId = uuidv7();
+    const rowId = uuidv7();
+    const imgId = uuidv7();
+    const [r1, r2] = generateNKeysBetween(null, null, 2);
+
+    fs.writeFileSync(path.join(ws.assetsDir, 'eta-diagram.png'), Buffer.from([137, 80, 78, 71]));
+
+    ws.mutation.applyOps([
+      {
+        op: 'upsert_block',
+        id: dbId,
+        parent_id: null,
+        page_id: dbId,
+        type: 'database',
+        rank: r1,
+        content: { title: '发布计划' },
+        plain_text: '发布计划',
+        mentions: [],
+      },
+      {
+        op: 'upsert_property_def',
+        id: 'p_eta',
+        db_id: dbId,
+        name: 'ETA',
+        prop_type: 'date',
+        config: {},
+        rank: r1,
+      },
+      {
+        op: 'upsert_block',
+        id: rowId,
+        parent_id: dbId,
+        page_id: dbId,
+        type: 'page',
+        rank: r1,
+        content: { title: '版本A' },
+        plain_text: '版本A',
+        mentions: [],
+      },
+      {
+        op: 'set_property_value',
+        block_id: rowId,
+        db_id: dbId,
+        prop_id: 'p_eta',
+        value: { kind: 'date', val: { start_ms: Date.UTC(2026, 11, 29), end_ms: null } },
+      },
+      {
+        op: 'upsert_block',
+        id: imgId,
+        parent_id: rowId,
+        page_id: rowId,
+        type: 'image',
+        rank: r2,
+        content: { props: { url: '/api/assets/eta-diagram.png', caption: '架构图' } },
+        plain_text: '',
+        mentions: [],
+      },
+    ]);
+
+    const exp = exportDatabaseMarkdownDirectory(
+      ws.db,
+      ws.query,
+      dbId,
+      ws.assetsDir,
+      path.join(tmpDir, 'exports'),
+    );
+    assert.equal(exp.page_count, 1);
+    assert.equal(exp.asset_count, 1);
+
+    const csv = fs.readFileSync(path.join(exp.export_dir, '发布计划.csv'), 'utf-8');
+    assert.ok(csv.includes('2026-12-29'), `CSV should contain UTC date 2026-12-29, got: ${csv}`);
+
+    const rowMd = fs.readFileSync(path.join(exp.export_dir, '版本A.md'), 'utf-8');
+    assert.ok(rowMd.includes('![架构图](./assets/eta-diagram.png)'));
+    assert.ok(fs.existsSync(path.join(exp.export_dir, 'assets', 'eta-diagram.png')));
+  } finally {
+    ws.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
