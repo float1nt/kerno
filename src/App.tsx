@@ -358,18 +358,20 @@ export function App() {
       }
 
       if (st.splitId) {
-        return relX < st.splitRatio ? 'left' : 'right';
+        const targetSide: 'left' | 'right' = relX < st.splitRatio ? 'left' : 'right';
+        // 已经在该侧打开的页面不需要再提示落点
+        if (targetSide === 'left' && dragId === st.primaryId) return null;
+        if (targetSide === 'right' && dragId === st.splitId) return null;
+        return targetSide;
       }
 
-      // 未分屏时：拖拽其他标签到当前页面任意位置直接分屏（左半→左侧分屏，右半→右侧分屏）
-      if (dragId !== st.primaryId) {
-        return relX < 0.5 ? 'left' : 'right';
+      // 未分屏时：绝不允许把当前页面自己跟自己分屏
+      if (dragId === st.primaryId) {
+        return null;
       }
 
-      // 拖拽当前唯一页面自身时，仅拖向左右外侧 35% 区域触发双屏对照
-      if (relX < 0.35) return 'left';
-      if (relX > 0.65) return 'right';
-      return null;
+      // 拖拽其他标签到当前页面任意位置直接分屏（左半→左侧分屏，右半→右侧分屏）
+      return relX < 0.5 ? 'left' : 'right';
     },
     [],
   );
@@ -400,6 +402,7 @@ export function App() {
           if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 5) return;
           started = true;
           suppressTabClickRef.current = true;
+          window.getSelection()?.removeAllRanges();
           document.body.style.userSelect = 'none';
           document.body.style.cursor = 'grabbing';
         }
@@ -853,6 +856,7 @@ export function App() {
                       }
                     }}
                     onContextMenu={(e) => {
+                      if (tabs.length <= 1 && !splitId && tab.id === primaryId) return;
                       e.preventDefault();
                       setTabMenu({
                         tabId: tab.id,
@@ -909,30 +913,34 @@ export function App() {
             style={{ left: tabMenu.x, top: tabMenu.y }}
             onMouseDown={(e) => e.stopPropagation()}
           >
-            <button
-              type="button"
-              className="tab-context-item"
-              onClick={() => {
-                const { tabId, tabType } = tabMenu;
-                setTabMenu(null);
-                void openInSplit(tabId, tabType, 'left');
-              }}
-            >
-              <Columns2 size={13} />
-              <span>{locale === 'zh' ? '在左侧分屏打开' : 'Split left'}</span>
-            </button>
-            <button
-              type="button"
-              className="tab-context-item"
-              onClick={() => {
-                const { tabId, tabType } = tabMenu;
-                setTabMenu(null);
-                void openInSplit(tabId, tabType, 'right');
-              }}
-            >
-              <Columns2 size={13} />
-              <span>{locale === 'zh' ? '在右侧分屏打开' : 'Split right'}</span>
-            </button>
+            {(splitId ? tabMenu.tabId !== primaryId : tabMenu.tabId !== primaryId) && (
+              <button
+                type="button"
+                className="tab-context-item"
+                onClick={() => {
+                  const { tabId, tabType } = tabMenu;
+                  setTabMenu(null);
+                  void openInSplit(tabId, tabType, 'left');
+                }}
+              >
+                <Columns2 size={13} />
+                <span>{locale === 'zh' ? '在左侧分屏打开' : 'Split left'}</span>
+              </button>
+            )}
+            {(splitId ? tabMenu.tabId !== splitId : tabMenu.tabId !== primaryId) && (
+              <button
+                type="button"
+                className="tab-context-item"
+                onClick={() => {
+                  const { tabId, tabType } = tabMenu;
+                  setTabMenu(null);
+                  void openInSplit(tabId, tabType, 'right');
+                }}
+              >
+                <Columns2 size={13} />
+                <span>{locale === 'zh' ? '在右侧分屏打开' : 'Split right'}</span>
+              </button>
+            )}
             {tabs.length > 1 && (
               <>
                 <button
@@ -973,8 +981,8 @@ export function App() {
             }`}
             onDragOver={(e) => {
               if (!e.dataTransfer.types.includes('application/x-kerno-nav')) return;
-              e.preventDefault();
-              e.dataTransfer.dropEffect = 'move';
+              const draggingId = (window as unknown as { __kernoDragNavId?: string })
+                .__kernoDragNavId;
               const rect = e.currentTarget.getBoundingClientRect();
               const relX = (e.clientX - rect.left) / Math.max(rect.width, 1);
               const side: 'left' | 'right' = splitId
@@ -984,6 +992,16 @@ export function App() {
                 : relX < 0.5
                   ? 'left'
                   : 'right';
+              if (
+                (!splitId && draggingId === primaryId) ||
+                (splitId && side === 'left' && draggingId === primaryId) ||
+                (splitId && side === 'right' && draggingId === splitId)
+              ) {
+                if (splitDropSide !== null) setSplitDropSide(null);
+                return;
+              }
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'move';
               if (splitDropSide !== side) setSplitDropSide(side);
             }}
             onDragLeave={(e) => {

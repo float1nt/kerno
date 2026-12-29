@@ -345,8 +345,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return;
     }
 
-    // 分屏模式下，点击已在另一侧打开的标签时直接聚焦该侧，避免两侧重复显示同一页面
-    if (curState.splitId && !opts?.targetPane && !opts?.background) {
+    // 分屏模式下，避免同一页面在左右两屏同时打开：若已在另一侧打开则直接聚焦该侧
+    if (curState.splitId && !opts?.background) {
       if (id === curState.primaryId && curState.focusedPane !== 'primary') {
         get().setFocusedPane('primary');
         return;
@@ -499,18 +499,34 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   async openInSplit(id, explicitType, side = 'right') {
     if (get().deletedIds.has(id)) return;
+    const pre = get();
+    // 禁止将当前唯一页面与自身分屏
+    if (!pre.splitId && pre.primaryId === id) {
+      return;
+    }
+    // 已在目标侧打开时只需聚焦该侧
+    if (pre.splitId && side === 'left' && pre.primaryId === id) {
+      pre.setFocusedPane('primary');
+      return;
+    }
+    if (pre.splitId && side === 'right' && pre.splitId === id) {
+      pre.setFocusedPane('secondary');
+      return;
+    }
+
     await get().flushActiveEditor();
     const cur = get();
     const nav = cur.navItems.find((n) => n.id === id);
     const resolvedType = explicitType ?? nav?.type ?? 'page';
 
     set((s) => {
+      if (!s.splitId && s.primaryId === id) return {};
       const nextTabs = upsertTabList(s.tabs, { id, type: resolvedType });
       persistJson('kerno:tabs', nextTabs);
 
       if (side === 'left') {
         if (s.splitId) {
-          // 已处于分屏：如果把右侧分屏拖到左侧，直接互换
+          // 已处于分屏：把右侧分屏拖到左侧时互换
           if (s.splitId === id && s.primaryId && s.primaryId !== id) {
             return {
               tabs: nextTabs,
@@ -535,14 +551,23 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           };
         }
         // 未分屏时拖到左侧：新页面放左屏，当前页面退到右屏
-        const prevPrimaryId = s.primaryId ?? id;
-        const prevPrimaryType = s.primaryId ? s.primaryType : resolvedType;
+        if (!s.primaryId) {
+          return {
+            tabs: nextTabs,
+            primaryId: id,
+            primaryType: resolvedType,
+            focusedPane: 'primary',
+            activeId: id,
+            activeType: resolvedType,
+            saveStatus: 'saved',
+          };
+        }
         return {
           tabs: nextTabs,
           primaryId: id,
           primaryType: resolvedType,
-          splitId: prevPrimaryId,
-          splitType: prevPrimaryType,
+          splitId: s.primaryId,
+          splitType: s.primaryType,
           focusedPane: 'primary',
           activeId: id,
           activeType: resolvedType,
@@ -552,7 +577,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
       // side === 'right'
       if (s.splitId && s.primaryId === id && s.splitId !== id) {
-        // 已处于分屏：把左侧分屏拖到右侧时自动互换
+        // 已处于分屏：把左侧分屏拖到右侧时互换
         return {
           tabs: nextTabs,
           primaryId: s.splitId,
@@ -584,17 +609,22 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       await cur.closeSplitView();
       return;
     }
-    // 优先选一个与当前主屏不同的已开标签或导航项，否则并排对照当前项
+    // 只选择与当前主屏不同的页面/数据库进行分屏，绝不与自身重复分屏
     const otherTab = cur.tabs.find((t) => t.id !== cur.primaryId);
     const otherNav = cur.navItems.find((n) => n.id !== cur.primaryId);
     const target = otherTab
       ? { id: otherTab.id, type: otherTab.type }
       : otherNav
         ? { id: otherNav.id, type: otherNav.type }
-        : cur.primaryId
-          ? { id: cur.primaryId, type: cur.primaryType }
-          : null;
-    if (!target) return;
+        : null;
+    if (!target) {
+      cur.showToast(
+        cur.locale === 'zh'
+          ? '需要至少两个不同页面才能开启分屏'
+          : 'Create or open another page to split',
+      );
+      return;
+    }
     await cur.openInSplit(target.id, target.type, 'right');
   },
 

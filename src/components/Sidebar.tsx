@@ -42,6 +42,8 @@ function arrayBufferToBase64(buf: ArrayBuffer): string {
 export function Sidebar() {
   const navItems = useWorkspaceStore((s) => s.navItems);
   const activeId = useWorkspaceStore((s) => s.activeId);
+  const primaryId = useWorkspaceStore((s) => s.primaryId);
+  const splitId = useWorkspaceStore((s) => s.splitId);
   const favoriteIds = useWorkspaceStore((s) => s.favoriteIds);
   const trashItems = useWorkspaceStore((s) => s.trashItems);
   const trashOpen = useWorkspaceStore((s) => s.trashOpen);
@@ -253,6 +255,7 @@ export function Sidebar() {
             }}
             onDragStart={(e) => {
               setDragId(item.id);
+              (window as unknown as { __kernoDragNavId?: string }).__kernoDragNavId = item.id;
               e.dataTransfer.effectAllowed = 'move';
               e.dataTransfer.setData('text/plain', item.id);
               e.dataTransfer.setData(
@@ -262,6 +265,7 @@ export function Sidebar() {
             }}
             onDragEnd={() => {
               setDragId(null);
+              (window as unknown as { __kernoDragNavId?: string }).__kernoDragNavId = undefined;
               setDropTarget(null);
             }}
             onDragOver={(e) => {
@@ -710,19 +714,21 @@ export function Sidebar() {
                 <span>{t.newSubPage}</span>
               </button>
             )}
-            <button
-              type="button"
-              className="nav-context-item"
-              role="menuitem"
-              onClick={() => {
-                const target = rowMenu.item;
-                setRowMenu(null);
-                void openInSplit(target.id, target.type);
-              }}
-            >
-              <Columns2 size={14} />
-              <span>{locale === 'zh' ? '分屏打开' : 'Open in split'}</span>
-            </button>
+            {(!splitId ? rowMenu.item.id !== primaryId : rowMenu.item.id !== splitId) && (
+              <button
+                type="button"
+                className="nav-context-item"
+                role="menuitem"
+                onClick={() => {
+                  const target = rowMenu.item;
+                  setRowMenu(null);
+                  void openInSplit(target.id, target.type);
+                }}
+              >
+                <Columns2 size={14} />
+                <span>{locale === 'zh' ? '分屏打开' : 'Open in split'}</span>
+              </button>
+            )}
             <button
               type="button"
               className="nav-context-item"
