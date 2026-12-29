@@ -231,6 +231,7 @@ pub fn run() {
             commands::get_trash,
             commands::export_workspace_json,
             commands::export_markdown_directory,
+            commands::export_database_markdown,
             commands::import_markdown_files,
             commands::get_workspace_info,
             commands::get_cli_info,

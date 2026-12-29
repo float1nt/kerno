@@ -14,17 +14,13 @@ import {
   ArrowUpRight,
   AtSign,
   ChevronRightSquare,
-  Copy,
   Database,
-  Download,
-  FileDown,
   FilePlus2,
   GitBranch,
   Info,
   Link2,
   Loader2,
   PlusCircle,
-  Printer,
   Quote,
   Sigma,
 } from 'lucide-react';
@@ -46,7 +42,6 @@ import { ImageLightbox, type LightboxImage } from './ImageLightbox';
 import {
   looksLikeRichMarkdown,
   parseMarkdownToEditorBlocks,
-  serializePageToMarkdown,
 } from './markdownSmartPaste';
 
 function buildDefaultDatabaseSchemaOps(dbId: string, locale: Locale): MutationOp[] {
@@ -148,9 +143,7 @@ function InnerBlockNoteEditor({
   const [title, setTitle] = useState(pageMeta.title || page.plain_text || '');
   const [icon, setIcon] = useState(pageMeta.icon || 'icon:file-text');
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
-  const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const iconBtnRef = useRef<HTMLButtonElement | null>(null);
-  const exportWrapRef = useRef<HTMLDivElement | null>(null);
   const editorSurfaceRef = useRef<HTMLDivElement | null>(null);
   const isComposingRef = useRef(false);
   const [codeLangPicker, setCodeLangPicker] = useState<{
@@ -178,18 +171,6 @@ function InnerBlockNoteEditor({
     },
     resolveFileUrl: async (url: string) => resolveAssetUrl(url),
   });
-
-  // 接管 BlockNote 代码块原生 <select>：解决 macOS WKWebView 下 ProseMirror 抢焦点导致无法切换语言的问题，
-  // 并替换为 Kerno 统一风格的可搜索语言选择器
-  useEffect(() => {
-    if (!exportMenuOpen) return;
-    const onDocDown = (e: MouseEvent) => {
-      if (exportWrapRef.current?.contains(e.target as Node)) return;
-      setExportMenuOpen(false);
-    };
-    document.addEventListener('mousedown', onDocDown);
-    return () => document.removeEventListener('mousedown', onDocDown);
-  }, [exportMenuOpen]);
 
   // Markdown 智能粘贴：从 AI 对话 / GitHub / Obsidian / 飞书复制带标题、公式、Mermaid、表格、代码块的纯文本 Markdown 时自动转为原生块
   useEffect(() => {
@@ -782,48 +763,6 @@ function InnerBlockNoteEditor({
     [editor],
   );
 
-  const handleExportSingleMarkdown = () => {
-    setExportMenuOpen(false);
-    const md = serializePageToMarkdown(
-      title || t.untitledPage,
-      editor.document as unknown as EditorBlockLike[],
-      parentDb?.title,
-    );
-    const safeName = (title || 'untitled')
-      .replace(/[\\/:*?"<>|]/g, '_')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 80);
-    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${safeName || 'kerno-page'}.md`;
-    a.click();
-    URL.revokeObjectURL(url);
-    showToast(locale === 'zh' ? `已导出 ${safeName || 'kerno-page'}.md` : 'Markdown exported');
-  };
-
-  const handleCopySingleMarkdown = async () => {
-    setExportMenuOpen(false);
-    const md = serializePageToMarkdown(
-      title || t.untitledPage,
-      editor.document as unknown as EditorBlockLike[],
-      parentDb?.title,
-    );
-    try {
-      await navigator.clipboard.writeText(md);
-      showToast(locale === 'zh' ? '已复制整页 Markdown 到剪贴板' : 'Copied page as Markdown');
-    } catch {
-      showToast(t.toastCopyFailed);
-    }
-  };
-
-  const handlePrintPdf = () => {
-    setExportMenuOpen(false);
-    window.setTimeout(() => window.print(), 60);
-  };
-
   /** 行内输入 `$公式$` 后自动转为可交互 KaTeX 行内公式节点（支持 Cmd+Z 撤销） */
   const tryConvertInlineMathAtCursor = useCallback(() => {
     if (isComposingRef.current || editor.suggestionMenus.shown) return;
@@ -1240,56 +1179,13 @@ function InnerBlockNoteEditor({
 
           <div className="page-meta-bar">
             <span>{t.editorHint}</span>
-            <div className="page-meta-actions">
-              <button
-                type="button"
-                className="ghost-btn"
-                onClick={() => void insertSubPageAtCursor(false)}
-              >
-                <FilePlus2 size={14} /> {t.insertSubPage}
-              </button>
-              <div ref={exportWrapRef} className="page-export-wrap">
-                <button
-                  type="button"
-                  className={`ghost-btn ${exportMenuOpen ? 'active' : ''}`}
-                  onClick={() => setExportMenuOpen((v) => !v)}
-                >
-                  <Download size={14} /> {locale === 'zh' ? '导出' : 'Export'}
-                </button>
-                {exportMenuOpen && (
-                  <div className="page-export-menu" role="menu">
-                    <button
-                      type="button"
-                      className="page-export-item"
-                      role="menuitem"
-                      onClick={handleExportSingleMarkdown}
-                    >
-                      <FileDown size={14} />
-                      <span>{locale === 'zh' ? '导出 Markdown' : 'Export Markdown'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="page-export-item"
-                      role="menuitem"
-                      onClick={() => void handleCopySingleMarkdown()}
-                    >
-                      <Copy size={14} />
-                      <span>{locale === 'zh' ? '复制为 Markdown' : 'Copy as Markdown'}</span>
-                    </button>
-                    <div className="page-export-sep" />
-                    <button
-                      type="button"
-                      className="page-export-item"
-                      role="menuitem"
-                      onClick={handlePrintPdf}
-                    >
-                      <Printer size={14} />
-                      <span>{locale === 'zh' ? '打印 / 导出 PDF' : 'Print / Export PDF'}</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
+            <button
+              type="button"
+              className="ghost-btn"
+              onClick={() => void insertSubPageAtCursor(false)}
+            >
+              <FilePlus2 size={14} /> {t.insertSubPage}
+            </button>
           </div>
         </div>
 

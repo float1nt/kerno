@@ -145,6 +145,16 @@ export const apiClient = {
     });
   },
 
+  exportDatabaseMarkdown(dbId: string): Promise<MarkdownExportResult> {
+    if (isTauriRuntime()) {
+      return invoke<MarkdownExportResult>('export_database_markdown', { dbId });
+    }
+    return requestJson<MarkdownExportResult>(
+      `/api/databases/${encodeURIComponent(dbId)}/export/markdown`,
+      { method: 'POST' },
+    );
+  },
+
   importMarkdownFiles(
     files: MarkdownImportFile[],
     assets: MarkdownImportAsset[] = [],

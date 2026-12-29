@@ -445,7 +445,10 @@ fn seed_welcome_workspace(conn: &mut Connection, clock: &mut HlcClock) -> Result
 mod tests {
     use super::*;
     use crate::assets::{gc_assets, save_asset};
-    use crate::markdown_io::{export_markdown_directory, import_markdown_files, sanitize_filename};
+    use crate::markdown_io::{
+        export_database_directory_to, export_markdown_directory, import_markdown_files,
+        sanitize_filename,
+    };
     use crate::models::{
         BoardQuerySpec, MarkdownImportAsset, MarkdownImportFile, RelationTargetInput, ViewQuerySpec,
     };
@@ -759,6 +762,100 @@ mod tests {
             let child_md = fs::read_to_string(Path::new(&exp.export_dir).join(child_rel)).unwrap();
             assert!(child_md.contains("[[知识库总览]]"));
             assert!(child_md.contains("](../assets/"));
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_database_directory_exports_every_row_document_and_index() {
+        let (state, dir) = make_temp_state(false);
+        {
+            let mut conn = state.write_conn.lock().unwrap();
+            let mut clk = state.clock.lock().unwrap();
+            let db_id = Uuid::now_v7().to_string();
+            let prop_status = Uuid::now_v7().to_string();
+            let row_1 = Uuid::now_v7().to_string();
+            let row_2 = Uuid::now_v7().to_string();
+            let body_1 = Uuid::now_v7().to_string();
+
+            apply_ops(
+                &mut conn,
+                &mut clk,
+                &[
+                    MutationOp::UpsertBlock {
+                        id: db_id.clone(),
+                        parent_id: None,
+                        page_id: db_id.clone(),
+                        block_type: "database".into(),
+                        rank: "a0".into(),
+                        content: json!({ "title": "架构文档库", "icon": "icon:database" }),
+                        plain_text: "架构文档库".into(),
+                        mentions: vec![],
+                    },
+                    MutationOp::UpsertPropertyDef {
+                        id: prop_status.clone(),
+                        db_id: db_id.clone(),
+                        name: "状态".into(),
+                        prop_type: "text".into(),
+                        rank: "a0".into(),
+                        config: json!({}),
+                    },
+                    MutationOp::UpsertBlock {
+                        id: row_1.clone(),
+                        parent_id: Some(db_id.clone()),
+                        page_id: row_1.clone(),
+                        block_type: "page".into(),
+                        rank: "a0".into(),
+                        content: json!({ "title": "用户识别架构", "icon": "icon:file-text" }),
+                        plain_text: "用户识别架构".into(),
+                        mentions: vec![],
+                    },
+                    MutationOp::UpsertBlock {
+                        id: body_1.clone(),
+                        parent_id: Some(row_1.clone()),
+                        page_id: row_1.clone(),
+                        block_type: "paragraph".into(),
+                        rank: "a0".into(),
+                        content: json!({ "inlineContent": [{ "type": "text", "text": "核心图聚类说明" }] }),
+                        plain_text: "核心图聚类说明".into(),
+                        mentions: vec![],
+                    },
+                    MutationOp::SetPropertyValue {
+                        block_id: row_1.clone(),
+                        db_id: db_id.clone(),
+                        prop_id: prop_status.clone(),
+                        value: PropertyValueInput::Text("已完成".into()),
+                    },
+                    MutationOp::UpsertBlock {
+                        id: row_2.clone(),
+                        parent_id: Some(db_id.clone()),
+                        page_id: row_2.clone(),
+                        block_type: "page".into(),
+                        rank: "a1".into(),
+                        content: json!({ "title": "流量识别架构", "icon": "icon:file-text" }),
+                        plain_text: "流量识别架构".into(),
+                        mentions: vec![],
+                    },
+                ],
+                false,
+            )
+            .unwrap();
+
+            let exp = export_database_directory_to(&conn, &db_id, &state.assets_dir, &state.exports_dir)
+                .unwrap();
+            assert_eq!(exp.page_count, 2);
+            assert_eq!(exp.database_count, 1);
+            let root = Path::new(&exp.export_dir);
+            let doc1 = fs::read_to_string(root.join("用户识别架构.md")).unwrap();
+            assert!(doc1.contains("状态: \"已完成\""));
+            assert!(doc1.contains("核心图聚类说明"));
+            assert!(root.join("流量识别架构.md").exists());
+            let index_md = fs::read_to_string(root.join("架构文档库.md")).unwrap();
+            assert!(index_md.contains("[用户识别架构](./用户识别架构.md)"));
+            let index_csv = fs::read_to_string(root.join("架构文档库.csv")).unwrap();
+            assert!(index_csv.starts_with('\u{FEFF}'));
+            assert!(index_csv.contains("用户识别架构,已完成"));
         }
 
         let _ = fs::remove_dir_all(&dir);

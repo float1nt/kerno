@@ -682,6 +682,627 @@ pub fn export_markdown_directory(
     })
 }
 
+fn render_inline_md(
+    val: &Value,
+    md_abs: &Path,
+    node_wiki_target: &HashMap<String, String>,
+    copy_asset: &mut dyn FnMut(&str, &Path) -> Result<String>,
+) -> Result<String> {
+    let Some(arr) = val.as_array() else {
+        return Ok(String::new());
+    };
+    let mut out = String::new();
+    for item in arr {
+        let t = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        match t {
+            "text" => {
+                let mut txt = item
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let st = item.get("styles");
+                if st
+                    .and_then(|s| s.get("code"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                {
+                    txt = format!("`{}`", txt);
+                }
+                if st
+                    .and_then(|s| s.get("bold"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                {
+                    txt = format!("**{}**", txt);
+                }
+                if st
+                    .and_then(|s| s.get("italic"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                {
+                    txt = format!("*{}*", txt);
+                }
+                if st
+                    .and_then(|s| s.get("strike"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                {
+                    txt = format!("~~{}~~", txt);
+                }
+                out.push_str(&txt);
+            }
+            "link" => {
+                let href_raw = item.get("href").and_then(|v| v.as_str()).unwrap_or("");
+                let label = item
+                    .get("content")
+                    .map(|c| render_inline_md(c, md_abs, node_wiki_target, copy_asset))
+                    .transpose()?
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| href_raw.to_string());
+                let href = copy_asset(href_raw, md_abs)?;
+                out.push_str(&format!("[{}]({})", label, href));
+            }
+            "pageMention" => {
+                let props = item.get("props");
+                let pid = props.and_then(|p| p.get("pageId")).and_then(|v| v.as_str());
+                let fallback = props
+                    .and_then(|p| p.get("title"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("无标题");
+                let wiki = pid
+                    .and_then(|id| node_wiki_target.get(id))
+                    .map(|s| s.as_str())
+                    .unwrap_or(fallback);
+                out.push_str(&format!("[[{}]]", wiki));
+            }
+            "inlineMath" => {
+                let latex = item
+                    .get("props")
+                    .and_then(|p| p.get("latex"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if !latex.is_empty() {
+                    out.push_str(&format!("${}$", latex));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+fn render_table_md(
+    blk: &BlockRow,
+    abs_path: &Path,
+    node_wiki_target: &HashMap<String, String>,
+    copy_asset: &mut dyn FnMut(&str, &Path) -> Result<String>,
+    lines: &mut Vec<String>,
+) -> Result<()> {
+    let Some(rows) = blk
+        .content
+        .get("tableContent")
+        .and_then(|tc| tc.get("rows"))
+        .and_then(|v| v.as_array())
+    else {
+        return Ok(());
+    };
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let esc_cell = |s: String| s.replace('|', "\\|").replace('\n', " ");
+    let mut rendered_rows: Vec<Vec<String>> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let cells = row
+            .get("cells")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let mut out_cells = Vec::with_capacity(cells.len());
+        for cell in &cells {
+            let text = if cell.is_array() {
+                render_inline_md(cell, abs_path, node_wiki_target, copy_asset)?
+            } else if let Some(ic) = cell.get("content") {
+                render_inline_md(ic, abs_path, node_wiki_target, copy_asset)?
+            } else {
+                String::new()
+            };
+            out_cells.push(esc_cell(text));
+        }
+        rendered_rows.push(out_cells);
+    }
+    let col_count = rendered_rows.iter().map(|r| r.len()).max().unwrap_or(0);
+    if col_count == 0 {
+        return Ok(());
+    }
+    for (r_idx, r) in rendered_rows.iter().enumerate() {
+        let mut padded = r.clone();
+        padded.resize(col_count, String::new());
+        lines.push(format!("| {} |", padded.join(" | ")));
+        if r_idx == 0 {
+            lines.push(format!("| {} |", vec!["---"; col_count].join(" | ")));
+        }
+    }
+    lines.push(String::new());
+    Ok(())
+}
+
+fn render_blocks_md<'a>(
+    parent_id: &str,
+    depth: usize,
+    abs_path: &Path,
+    by_parent: &HashMap<&'a str, Vec<&'a BlockRow>>,
+    block_by_id: &HashMap<&'a str, &'a BlockRow>,
+    node_wiki_target: &HashMap<String, String>,
+    get_title: &dyn Fn(&BlockRow) -> String,
+    copy_asset: &mut dyn FnMut(&str, &Path) -> Result<String>,
+    lines: &mut Vec<String>,
+) -> Result<()> {
+    let Some(children) = by_parent.get(parent_id) else {
+        return Ok(());
+    };
+    let indent = "  ".repeat(depth);
+    for blk in children {
+        if blk.block_type == "page" || blk.block_type == "database" {
+            let wiki = node_wiki_target
+                .get(&blk.id)
+                .cloned()
+                .unwrap_or_else(|| get_title(blk));
+            lines.push(format!("{}- [[{}]]", indent, wiki));
+            continue;
+        }
+        if blk.block_type == "linked_view" {
+            let target_title = blk
+                .content
+                .get("targetDbId")
+                .and_then(|v| v.as_str())
+                .and_then(|id| block_by_id.get(id))
+                .map(|b| get_title(b))
+                .unwrap_or_else(|| "未绑定数据库".to_string());
+            lines.push(format!("{}- [关联视图: {}]", indent, target_title));
+            continue;
+        }
+        if blk.block_type == "image" {
+            let props = blk.content.get("props");
+            let raw_url = props
+                .and_then(|p| p.get("url"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let caption = props
+                .and_then(|p| p.get("caption"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if !raw_url.is_empty() {
+                let rel = copy_asset(raw_url, abs_path)?;
+                lines.push(format!("{}![{}]({})", indent, caption, rel));
+                lines.push(String::new());
+            }
+            continue;
+        }
+        if blk.block_type == "table" {
+            render_table_md(blk, abs_path, node_wiki_target, copy_asset, lines)?;
+            continue;
+        }
+
+        let inline_md = if let Some(ic) = blk.content.get("inlineContent") {
+            render_inline_md(ic, abs_path, node_wiki_target, copy_asset)?
+        } else {
+            blk.plain_text.clone()
+        };
+
+        let is_toggle = blk.block_type == "toggle";
+        match blk.block_type.as_str() {
+            "heading" => {
+                let lvl = blk
+                    .content
+                    .get("props")
+                    .and_then(|p| p.get("level"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(2)
+                    .clamp(1, 6) as usize;
+                lines.push(format!("{} {}", "#".repeat(lvl), inline_md));
+                lines.push(String::new());
+            }
+            "bulletListItem" => lines.push(format!("{}- {}", indent, inline_md)),
+            "numberedListItem" => lines.push(format!("{}1. {}", indent, inline_md)),
+            "checkListItem" => {
+                let chk = blk
+                    .content
+                    .get("props")
+                    .and_then(|p| p.get("checked"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                lines.push(format!(
+                    "{}- [{}] {}",
+                    indent,
+                    if chk { "x" } else { " " },
+                    inline_md
+                ));
+            }
+            "codeBlock" => {
+                let lang = blk
+                    .content
+                    .get("props")
+                    .and_then(|p| p.get("language"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                lines.push(format!("{}```{}", indent, lang));
+                lines.push(blk.plain_text.clone());
+                lines.push(format!("{}```", indent));
+                lines.push(String::new());
+            }
+            "quote" => {
+                lines.push(format!("{}> {}", indent, inline_md));
+                lines.push(String::new());
+            }
+            "callout" => {
+                let variant = blk
+                    .content
+                    .get("props")
+                    .and_then(|p| p.get("variant"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("info")
+                    .to_uppercase();
+                lines.push(format!("{}> [!{}]", indent, variant));
+                lines.push(format!("{}> {}", indent, inline_md));
+                lines.push(String::new());
+            }
+            "toggle" => {
+                lines.push(format!("{}<details><summary>{}</summary>", indent, inline_md));
+                lines.push(String::new());
+            }
+            "mermaid" => {
+                let code = blk
+                    .content
+                    .get("props")
+                    .and_then(|p| p.get("code"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&blk.plain_text)
+                    .trim();
+                if !code.is_empty() {
+                    lines.push(format!("{}```mermaid", indent));
+                    lines.push(code.to_string());
+                    lines.push(format!("{}```", indent));
+                    lines.push(String::new());
+                }
+            }
+            "math" => {
+                let latex = blk
+                    .content
+                    .get("props")
+                    .and_then(|p| p.get("latex"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&blk.plain_text)
+                    .trim();
+                if !latex.is_empty() {
+                    lines.push(format!("{}$$", indent));
+                    lines.push(latex.to_string());
+                    lines.push(format!("{}$$", indent));
+                    lines.push(String::new());
+                }
+            }
+            _ => {
+                if !inline_md.trim().is_empty() {
+                    lines.push(format!("{}{}", indent, inline_md));
+                    lines.push(String::new());
+                }
+            }
+        }
+        render_blocks_md(
+            &blk.id,
+            if is_toggle { depth } else { depth + 1 },
+            abs_path,
+            by_parent,
+            block_by_id,
+            node_wiki_target,
+            get_title,
+            copy_asset,
+            lines,
+        )?;
+        if is_toggle {
+            lines.push(format!("{}</details>", indent));
+            lines.push(String::new());
+        }
+    }
+    Ok(())
+}
+
+fn resolve_user_downloads_dir(fallback: &Path) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    #[cfg(not(target_os = "windows"))]
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+
+    if let Some(h) = home {
+        let dl = h.join("Downloads");
+        if dl.is_dir() {
+            return dl;
+        }
+    }
+    fallback.to_path_buf()
+}
+
+/// 导出单个数据库及其内含的每一篇文档到用户下载目录（不可用时回退 exports_base_dir）
+pub fn export_database_directory(
+    conn: &Connection,
+    db_id: &str,
+    assets_dir: &Path,
+    exports_base_dir: &Path,
+) -> Result<MarkdownExportResult> {
+    let base_dir = resolve_user_downloads_dir(exports_base_dir);
+    export_database_directory_to(conn, db_id, assets_dir, &base_dir)
+}
+
+/// 导出单个数据库及其内含的每一篇文档到指定基准目录（含每行 .md 文档、附件、索引 .md 与 UTF-8 BOM .csv）
+pub fn export_database_directory_to(
+    conn: &Connection,
+    db_id: &str,
+    assets_dir: &Path,
+    base_dir: &Path,
+) -> Result<MarkdownExportResult> {
+    let all_blocks: Vec<BlockRow> = {
+        let mut stmt =
+            conn.prepare("SELECT * FROM blocks WHERE deleted_at IS NULL ORDER BY rank ASC")?;
+        let mapped = stmt.query_map([], parse_block_row)?;
+        mapped.collect::<std::result::Result<Vec<_>, _>>()?
+    };
+
+    let block_by_id: HashMap<&str, &BlockRow> =
+        all_blocks.iter().map(|b| (b.id.as_str(), b)).collect();
+    let db_node = block_by_id
+        .get(db_id)
+        .copied()
+        .filter(|b| b.block_type == "database")
+        .ok_or_else(|| anyhow!("Database not found: {}", db_id))?;
+
+    let mut by_parent: HashMap<&str, Vec<&BlockRow>> = HashMap::new();
+    for b in &all_blocks {
+        let key = b.parent_id.as_deref().unwrap_or("__ROOT__");
+        by_parent.entry(key).or_default().push(b);
+    }
+
+    let get_title = |b: &BlockRow| -> String {
+        b.content
+            .get("title")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                if !b.plain_text.is_empty() {
+                    Some(b.plain_text.as_str())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or("无标题")
+            .to_string()
+    };
+
+    let db_title = get_title(db_node);
+    let now = Utc::now();
+    let folder_base = sanitize_filename(&db_title, "database-export");
+    let mut export_root = base_dir.join(&folder_base);
+    if export_root.exists() {
+        export_root = base_dir.join(format!("{}-{}", folder_base, now.format("%Y%m%d-%H%M%S")));
+    }
+    let export_assets_dir = export_root.join("assets");
+    fs::create_dir_all(&export_root)?;
+
+    let view_res = execute_two_stage_view_query(
+        conn,
+        &ViewQuerySpec {
+            db_id: db_id.to_string(),
+            filter: None,
+            sorts: vec![],
+            limit: 10_000,
+            offset: 0,
+        },
+    )?;
+
+    let mut node_wiki_target: HashMap<String, String> = HashMap::new();
+    for b in &all_blocks {
+        if b.block_type == "page" || b.block_type == "database" {
+            node_wiki_target.insert(b.id.clone(), get_title(b));
+        }
+    }
+
+    let mut copied_assets: HashSet<String> = HashSet::new();
+    let mut copy_asset_and_rel = |asset_url: &str, md_abs: &Path| -> Result<String> {
+        let trimmed = asset_url.trim();
+        if let Some(rest) = trimmed.strip_prefix("/api/assets/") {
+            let fname = Path::new(rest)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("");
+            if !fname.is_empty() {
+                let src = assets_dir.join(fname);
+                if src.exists() {
+                    fs::create_dir_all(&export_assets_dir)?;
+                    let dst = assert_inside_root(&export_root, &export_assets_dir.join(fname))?;
+                    if !copied_assets.contains(fname) {
+                        fs::copy(&src, &dst)?;
+                        copied_assets.insert(fname.to_string());
+                    }
+                    let from_dir = md_abs.parent().unwrap_or(&export_root);
+                    return Ok(relative_posix_path(from_dir, &dst));
+                }
+            }
+        }
+        Ok(trimmed.to_string())
+    };
+
+    let esc_md = |v: &str| v.replace('|', "\\|").replace('\n', " ");
+    let esc_csv = |v: &str| {
+        if v.contains(',') || v.contains('"') || v.contains('\n') {
+            format!("\"{}\"", v.replace('"', "\"\""))
+        } else {
+            v.to_string()
+        }
+    };
+    let esc_yaml = |v: &str| v.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', " ");
+
+    let mut headers = vec!["标题".to_string()];
+    for p in &view_res.property_defs {
+        headers.push(p.name.clone());
+    }
+    let mut index_md_lines = vec![
+        format!("# {}", db_title),
+        String::new(),
+        format!(
+            "| {} |",
+            headers.iter().map(|h| esc_md(h)).collect::<Vec<_>>().join(" | ")
+        ),
+        format!(
+            "| {} |",
+            headers.iter().map(|_| "---").collect::<Vec<_>>().join(" | ")
+        ),
+    ];
+    let mut csv_lines = vec![headers.iter().map(|h| esc_csv(h)).collect::<Vec<_>>().join(",")];
+
+    let mut exported_files = Vec::new();
+    let mut used_stems = HashSet::new();
+    used_stems.insert(folder_base.to_lowercase());
+
+    let mut page_count = 0usize;
+
+    for row in &view_res.rows {
+        let row_title = get_title(&row.block);
+        let fallback: String = row.block.id.chars().take(8).collect();
+        let stem_base = sanitize_filename(&row_title, &fallback);
+        let mut stem = stem_base.clone();
+        let mut dup_idx = 2;
+        while used_stems.contains(&stem.to_lowercase()) {
+            stem = format!("{}-{}", stem_base, dup_idx);
+            dup_idx += 1;
+        }
+        used_stems.insert(stem.to_lowercase());
+
+        let rel_file = format!("{}.md", stem);
+        let abs_path = assert_inside_root(&export_root, &export_root.join(&rel_file))?;
+
+        let mut csv_cells = vec![row_title.clone()];
+        let mut md_cells = vec![format!("[{}](./{})", esc_md(&row_title), rel_file)];
+        let mut frontmatter = vec![
+            "---".to_string(),
+            format!("title: \"{}\"", esc_yaml(&row_title)),
+            format!("database: \"{}\"", esc_yaml(&db_title)),
+        ];
+
+        for p in &view_res.property_defs {
+            let val = if let Some(c) = row.properties.get(&p.id) {
+                let opts: Vec<SelectOption> = p
+                    .config
+                    .get("options")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default();
+                match p.prop_type.as_str() {
+                    "select" => c
+                        .text
+                        .as_deref()
+                        .map(|id| {
+                            opts.iter()
+                                .find(|o| o.id == id)
+                                .map(|o| o.label.clone())
+                                .unwrap_or_else(|| id.to_string())
+                        })
+                        .unwrap_or_default(),
+                    "multi_select" => c
+                        .multi
+                        .iter()
+                        .map(|id| {
+                            opts.iter()
+                                .find(|o| o.id == *id)
+                                .map(|o| o.label.clone())
+                                .unwrap_or_else(|| id.clone())
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    "checkbox" => if c.num == Some(1.0) { "true" } else { "false" }.to_string(),
+                    "date" => c
+                        .num
+                        .map(|s| {
+                            let start = format_date_ymd(s);
+                            if let Some(e) = c.date_end {
+                                if (e - s).abs() > 1.0 {
+                                    return format!("{} ~ {}", start, format_date_ymd(e));
+                                }
+                            }
+                            start
+                        })
+                        .unwrap_or_default(),
+                    "number" => c.num.map(|n| n.to_string()).unwrap_or_default(),
+                    "relation" => c
+                        .relations
+                        .iter()
+                        .map(|r| r.target_title.clone())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    _ => c.text.clone().unwrap_or_default(),
+                }
+            } else {
+                String::new()
+            };
+
+            if !val.trim().is_empty() {
+                frontmatter.push(format!("{}: \"{}\"", esc_yaml(&p.name), esc_yaml(&val)));
+            }
+            csv_cells.push(val.clone());
+            md_cells.push(esc_md(&val));
+        }
+
+        frontmatter.push(format!("updated_at: {}", format_iso(row.block.updated_at)));
+        frontmatter.push("---".to_string());
+
+        let mut doc_lines = frontmatter;
+        doc_lines.push(String::new());
+        doc_lines.push(format!("# {}", row_title));
+        doc_lines.push(String::new());
+
+        render_blocks_md(
+            &row.block.id,
+            0,
+            &abs_path,
+            &by_parent,
+            &block_by_id,
+            &node_wiki_target,
+            &get_title,
+            &mut copy_asset_and_rel,
+            &mut doc_lines,
+        )?;
+
+        let mut doc_text = doc_lines.join("\n");
+        while doc_text.contains("\n\n\n") {
+            doc_text = doc_text.replace("\n\n\n", "\n\n");
+        }
+        fs::write(&abs_path, doc_text)?;
+        exported_files.push(rel_file);
+        page_count += 1;
+
+        index_md_lines.push(format!("| {} |", md_cells.join(" | ")));
+        csv_lines.push(csv_cells.iter().map(|v| esc_csv(v)).collect::<Vec<_>>().join(","));
+    }
+
+    // 写入汇总表 .md 与 UTF-8 BOM .csv
+    let index_md_rel = format!("{}.md", folder_base);
+    let index_md_abs = assert_inside_root(&export_root, &export_root.join(&index_md_rel))?;
+    fs::write(&index_md_abs, format!("{}\n", index_md_lines.join("\n")))?;
+    exported_files.push(index_md_rel);
+
+    let index_csv_rel = format!("{}.csv", folder_base);
+    let index_csv_abs = assert_inside_root(&export_root, &export_root.join(&index_csv_rel))?;
+    fs::write(&index_csv_abs, format!("\u{FEFF}{}\n", csv_lines.join("\n")))?;
+    exported_files.push(index_csv_rel);
+
+    Ok(MarkdownExportResult {
+        export_dir: export_root.to_string_lossy().to_string(),
+        exported_at: now.to_rfc3339(),
+        page_count,
+        database_count: 1,
+        asset_count: copied_assets.len(),
+        files: exported_files,
+    })
+}
+
 // ============================================================
 // 二、批量 Markdown 导入（pulldown-cmark + 连续 Text 合并拆解 [[双链]]）
 // ============================================================

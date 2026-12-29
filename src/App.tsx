@@ -29,6 +29,7 @@ import { SearchModal } from './components/SearchModal';
 import { SettingsModal } from './components/SettingsModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FindInPageBar } from './components/FindInPageBar';
+import { TopbarExportMenu } from './components/TopbarExportMenu';
 import { PageEditor } from './editor/PageEditor';
 import { DatabaseView } from './components/DatabaseView';
 import { BlockIcon } from './components/icons/BlockIcon';
@@ -731,6 +732,7 @@ export function App() {
                   <span className="toolbar-divider" aria-hidden="true" />
                 </>
               )}
+              <TopbarExportMenu />
               {activeType === 'page' && (
                 <button
                   type="button"

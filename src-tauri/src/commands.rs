@@ -12,7 +12,10 @@ use crate::agent_runner::{
 };
 use crate::assets::{gc_assets as run_gc_assets, get_workspace_info as query_workspace_info, save_asset};
 use crate::db::AppState;
-use crate::markdown_io::{export_markdown_directory as run_export_md, import_markdown_files as run_import_md};
+use crate::markdown_io::{
+    export_database_directory as run_export_db_md, export_markdown_directory as run_export_md,
+    import_markdown_files as run_import_md,
+};
 use crate::models::{
     AgentApiKeyStatus, AgentProbeResult, AgentProviderInfo, AgentRunRecord, AgentRunRequest,
     AgentThreadDetail, AgentThreadSummary, ApplyOpsResult, BoardQueryResult, BoardQuerySpec,
@@ -122,6 +125,33 @@ pub fn export_markdown_directory(
 ) -> Result<MarkdownExportResult, String> {
     let conn = state.read_conn.lock().map_err(|e| e.to_string())?;
     run_export_md(&conn, &state.assets_dir, &state.exports_dir).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn export_database_markdown(
+    state: State<'_, AppState>,
+    db_id: String,
+) -> Result<MarkdownExportResult, String> {
+    let conn = state.read_conn.lock().map_err(|e| e.to_string())?;
+    let res = run_export_db_md(&conn, &db_id, &state.assets_dir, &state.exports_dir)
+        .map_err(|e| e.to_string())?;
+    reveal_directory_in_os(&res.export_dir);
+    Ok(res)
+}
+
+fn reveal_directory_in_os(dir: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(dir).spawn();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer").arg(dir).spawn();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+    }
 }
 
 #[tauri::command]
