@@ -50,8 +50,10 @@ export interface AgentSessionStoreState {
   activeThreadId: string | null;
   threadsById: Record<string, AgentThreadRuntime>;
   runToThread: Record<string, string>;
+  threadVersions: Record<string, number>;
   loadRequestSeq: number;
   pendingLoadThreadId: string | null;
+  pendingLoadThreadVersion: number;
 }
 
 export function createInitialSessionState(): AgentSessionStoreState {
@@ -59,8 +61,20 @@ export function createInitialSessionState(): AgentSessionStoreState {
     activeThreadId: null,
     threadsById: {},
     runToThread: {},
+    threadVersions: {},
     loadRequestSeq: 0,
     pendingLoadThreadId: null,
+    pendingLoadThreadVersion: 0,
+  };
+}
+
+function bumpThreadVersion(
+  versions: Record<string, number>,
+  threadId: string,
+): Record<string, number> {
+  return {
+    ...versions,
+    [threadId]: (versions[threadId] ?? 0) + 1,
   };
 }
 
@@ -233,6 +247,7 @@ export function registerStartedRun(
       ...state.runToThread,
       [params.run.id]: params.threadId,
     },
+    threadVersions: bumpThreadVersion(state.threadVersions, params.threadId),
   };
   return { state: nextState, thread: nextThread };
 }
@@ -318,6 +333,7 @@ export function applyStreamEventToState(
       ...state.threadsById,
       [ownerThreadId]: nextOwner,
     },
+    threadVersions: bumpThreadVersion(state.threadVersions, ownerThreadId),
   };
 
   return {
@@ -356,6 +372,7 @@ export function markRunStartFailed(
         ...state.threadsById,
         [ownerThreadId]: nextOwner,
       },
+      threadVersions: bumpThreadVersion(state.threadVersions, ownerThreadId),
     },
     failedThread: nextOwner,
   };
@@ -375,7 +392,7 @@ export function releaseFinishedRunMapping(
   };
 }
 
-/** 发起切换/加载历史会话：递增请求序号，先切展示目标，不破坏其他会话内存状态 */
+/** 发起切换/加载历史会话：递增请求序号并记录目标会话的当前内存版本，防止旧磁盘快照回写覆盖新结果 */
 export function beginLoadThread(
   state: AgentSessionStoreState,
   threadId: string,
@@ -387,6 +404,7 @@ export function beginLoadThread(
       activeThreadId: threadId,
       loadRequestSeq: requestSeq,
       pendingLoadThreadId: threadId,
+      pendingLoadThreadVersion: state.threadVersions[threadId] ?? 0,
     },
     requestSeq,
   };
@@ -395,6 +413,7 @@ export function beginLoadThread(
 /**
  * 历史会话加载完成：
  * - 若请求已过期（被更新的切换或新建对话覆盖），直接忽略，绝不切回旧会话；
+ * - 若目标会话在加载在途期间发生了任意内存更新（包括已完成并释放映射、或已被删除），拒绝用旧磁盘快照覆盖；
  * - 若目标会话在内存中仍有活跃运行，保留内存最新流式进度，绝不用旧磁盘快照覆盖。
  */
 export function completeLoadThread(
@@ -412,6 +431,14 @@ export function completeLoadThread(
     };
   }
   const tid = detail.thread.id;
+  const currentVersion = state.threadVersions[tid] ?? 0;
+  if (currentVersion !== state.pendingLoadThreadVersion) {
+    return {
+      ...state,
+      activeThreadId: state.threadsById[tid] ? tid : state.activeThreadId,
+      pendingLoadThreadId: null,
+    };
+  }
   if (hasRunningJobInThread(state, tid) && state.threadsById[tid]) {
     return {
       ...state,
@@ -478,6 +505,7 @@ export function patchRunInThread(
         ...state.threadsById,
         [threadId]: nextThread,
       },
+      threadVersions: bumpThreadVersion(state.threadVersions, threadId),
     },
     thread: nextThread,
   };
@@ -497,5 +525,6 @@ export function removeThreadFromState(
     ...state,
     activeThreadId: state.activeThreadId === threadId ? null : state.activeThreadId,
     threadsById: nextById,
+    threadVersions: bumpThreadVersion(state.threadVersions, threadId),
   };
 }

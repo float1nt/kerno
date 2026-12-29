@@ -238,3 +238,111 @@ test('background run failure or cancellation only updates owning thread and pres
   assert.equal(state.threadsById['thr-B'].runs[0].status, 'done');
   assert.equal(state.activeThreadId, 'thr-B');
 });
+
+test('delayed stale load snapshot cannot overwrite a run that finished and released mapping mid-load', () => {
+  let state = createInitialSessionState();
+  state = registerStartedRun(state, {
+    threadId: 'thr-A',
+    title: '会话A',
+    provider: 'agy',
+    model: 'gemini-3-pro',
+    effort: 'high',
+    targetId: 'page-a',
+    targetType: 'page',
+    targetTitle: '页面A',
+    run: makeRun('run-A-race', '写一段总结'),
+    now: 4000,
+  }).state;
+
+  // 1. 发起加载历史会话 A（在途期间磁盘读到的还是刚起步时的旧快照：status=running, text='', session_id=null）
+  const loadA = beginLoadThread(state, 'thr-A');
+  state = loadA.state;
+
+  // 2. 在加载返回前，会话 A 的 AI 运行完成并落库释放 runToThread 映射
+  state = applyStreamEventToState(
+    state,
+    { run_id: 'run-A-race', kind: 'session', session_id: 'a-live' },
+    4100,
+  ).state;
+  state = applyStreamEventToState(
+    state,
+    { run_id: 'run-A-race', kind: 'text', text: 'finished text' },
+    4200,
+  ).state;
+  state = applyStreamEventToState(
+    state,
+    {
+      run_id: 'run-A-race',
+      kind: 'finished',
+      session_id: 'a-live',
+      exit_code: 0,
+      cancelled: false,
+      has_error: false,
+    },
+    4300,
+  ).state;
+  state = releaseFinishedRunMapping(state, 'run-A-race');
+  assert.equal(hasRunningJobInThread(state, 'thr-A'), false);
+
+  // 3. 之前的旧磁盘快照延迟返回（fromRunRecord 会把旧 running 状态转成 cancelled）
+  const staleDetail: AgentThreadDetail = {
+    thread: {
+      id: 'thr-A',
+      title: '会话A',
+      provider: 'agy',
+      model: 'gemini-3-pro',
+      effort: 'high',
+      session_id: null,
+      target_id: 'page-a',
+      target_type: 'page',
+      target_title: '页面A',
+      created_at: 4000,
+      updated_at: 4000,
+      run_count: 1,
+      last_preview: '',
+    },
+    runs: [
+      {
+        id: 'run-A-race',
+        provider: 'agy',
+        provider_label: 'Antigravity',
+        model_label: 'Gemini 3 Pro · 高',
+        mode: 'edit',
+        prompt: '写一段总结',
+        target_id: 'page-a',
+        target_type: 'page',
+        target_title: '页面A',
+        selected_text: null,
+        status: 'running',
+        text: '',
+        tools: [],
+        errors: [],
+        stderr_lines: [],
+        changes: null,
+        undone: false,
+        inserted: false,
+        exit_code: null,
+        created_at: 4000,
+        updated_at: 4000,
+      },
+    ],
+  };
+
+  state = completeLoadThread(state, loadA.requestSeq, staleDetail);
+  const thrA = state.threadsById['thr-A'];
+  assert.equal(thrA.runs[0].status, 'done');
+  assert.equal(thrA.runs[0].text, 'finished text');
+  assert.equal(thrA.sessionId, 'a-live');
+
+  // 4. 在途加载期间若删除该会话，旧快照返回也不得将其复活
+  const loadB = beginLoadThread(state, 'thr-B');
+  state = loadB.state;
+  const afterDel = removeThreadFromState(state, 'thr-B');
+  assert.ok(afterDel);
+  state = completeLoadThread(
+    afterDel,
+    loadB.requestSeq,
+    makeThreadDetail('thr-B', '已删B', 'sess-B', '不应复活'),
+  );
+  assert.equal(state.threadsById['thr-B'], undefined);
+});
