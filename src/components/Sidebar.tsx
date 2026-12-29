@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ChevronDown,
   ChevronRight,
@@ -7,6 +8,7 @@ import {
   FilePlus,
   FileUp,
   FolderUp,
+  MoreHorizontal,
   Plus,
   RotateCcw,
   Search,
@@ -76,6 +78,11 @@ export function Sidebar() {
     icon: string;
     anchorEl: HTMLElement;
   } | null>(null);
+  const [rowMenu, setRowMenu] = useState<{
+    item: NavItem;
+    x: number;
+    y: number;
+  } | null>(null);
 
   // 侧边栏拖拽状态
   const [dragId, setDragId] = useState<string | null>(null);
@@ -86,6 +93,45 @@ export function Sidebar() {
   const mdFileInputRef = useRef<HTMLInputElement | null>(null);
   const mdDirInputRef = useRef<HTMLInputElement | null>(null);
   const importMenuRef = useRef<HTMLDivElement | null>(null);
+  const rowMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const openRowMenuAtPoint = (item: NavItem, rawX: number, rawY: number) => {
+    const menuW = 164;
+    const menuH = item.type === 'page' ? 168 : 136;
+    const x = Math.max(8, Math.min(rawX, window.innerWidth - menuW - 8));
+    const y = Math.max(8, Math.min(rawY, window.innerHeight - menuH - 8));
+    setRowMenu({ item, x, y });
+  };
+
+  const openRowMenuFromButton = (item: NavItem, anchorEl: HTMLElement) => {
+    if (rowMenu?.item.id === item.id) {
+      setRowMenu(null);
+      return;
+    }
+    const rect = anchorEl.getBoundingClientRect();
+    openRowMenuAtPoint(item, rect.right + 4, rect.top);
+  };
+
+  useEffect(() => {
+    if (!rowMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (rowMenuRef.current && !rowMenuRef.current.contains(e.target as Node)) {
+        setRowMenu(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setRowMenu(null);
+    };
+    const onScroll = () => setRowMenu(null);
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('scroll', onScroll, true);
+    };
+  }, [rowMenu]);
 
   useEffect(() => {
     if (!importMenuOpen) return;
@@ -181,12 +227,17 @@ export function Sidebar() {
             className={[
               'nav-row',
               isActive ? 'active' : '',
+              rowMenu?.item.id === item.id ? 'menu-open' : '',
               isDragging ? 'dragging' : '',
               activeDrop ? `drop-${activeDrop}` : '',
             ]
               .filter(Boolean)
               .join(' ')}
             style={{ paddingLeft: 10 + depth * 14 }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              openRowMenuAtPoint(item, e.clientX, e.clientY);
+            }}
             onClick={(e) => {
               if (e.metaKey || e.ctrlKey) {
                 void openTab(item.id, item.type, { background: e.shiftKey });
@@ -283,41 +334,11 @@ export function Sidebar() {
             <div className="nav-actions" onClick={(e) => e.stopPropagation()}>
               <button
                 type="button"
-                className={favoriteSet.has(item.id) ? 'is-favorited' : ''}
-                title={
-                  favoriteSet.has(item.id)
-                    ? locale === 'zh'
-                      ? '取消收藏'
-                      : 'Remove favorite'
-                    : locale === 'zh'
-                      ? '收藏置顶'
-                      : 'Add to favorites'
-                }
-                onClick={() => toggleFavorite(item.id)}
+                title={locale === 'zh' ? '更多操作' : 'More actions'}
+                aria-label={locale === 'zh' ? '更多操作' : 'More actions'}
+                onClick={(e) => openRowMenuFromButton(item, e.currentTarget)}
               >
-                <Star size={12} fill={favoriteSet.has(item.id) ? 'currentColor' : 'none'} />
-              </button>
-              <button
-                type="button"
-                title={locale === 'zh' ? '在右侧分屏打开' : 'Open in split view'}
-                onClick={() => void openInSplit(item.id, item.type)}
-              >
-                <Columns2 size={12} />
-              </button>
-              {item.type === 'page' && (
-                <button
-                  type="button"
-                  title={t.newSubPage}
-                  onClick={() => {
-                    setCollapsed((prev) => ({ ...prev, [item.id]: false }));
-                    void createPage(item.id);
-                  }}
-                >
-                  <Plus size={13} />
-                </button>
-              )}
-              <button type="button" title={t.moveToTrash} onClick={() => void deleteItem(item.id)}>
-                <Trash2 size={13} />
+                <MoreHorizontal size={14} />
               </button>
             </div>
           </div>
@@ -471,8 +492,12 @@ export function Sidebar() {
                 return (
                   <div
                     key={fav.id}
-                    className={`nav-row fav-row ${isActive ? 'active' : ''}`}
+                    className={`nav-row fav-row ${isActive ? 'active' : ''} ${rowMenu?.item.id === fav.id ? 'menu-open' : ''}`}
                     style={{ paddingLeft: 12 }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      openRowMenuAtPoint(fav, e.clientX, e.clientY);
+                    }}
                     onClick={(e) => {
                       if (e.metaKey || e.ctrlKey) {
                         void openTab(fav.id, fav.type, { background: e.shiftKey });
@@ -494,18 +519,11 @@ export function Sidebar() {
                     <div className="nav-actions" onClick={(e) => e.stopPropagation()}>
                       <button
                         type="button"
-                        title={locale === 'zh' ? '在右侧分屏打开' : 'Open in split view'}
-                        onClick={() => void openInSplit(fav.id, fav.type)}
+                        title={locale === 'zh' ? '更多操作' : 'More actions'}
+                        aria-label={locale === 'zh' ? '更多操作' : 'More actions'}
+                        onClick={(e) => openRowMenuFromButton(fav, e.currentTarget)}
                       >
-                        <Columns2 size={12} />
-                      </button>
-                      <button
-                        type="button"
-                        className="is-favorited"
-                        title={locale === 'zh' ? '取消收藏' : 'Remove favorite'}
-                        onClick={() => toggleFavorite(fav.id)}
-                      >
-                        <Star size={12} fill="currentColor" />
+                        <MoreHorizontal size={14} />
                       </button>
                     </div>
                   </div>
@@ -664,6 +682,85 @@ export function Sidebar() {
           </div>
         </div>
       )}
+      {rowMenu &&
+        createPortal(
+          <div
+            ref={rowMenuRef}
+            className="nav-context-menu"
+            role="menu"
+            style={{ left: rowMenu.x, top: rowMenu.y }}
+          >
+            {rowMenu.item.type === 'page' && (
+              <button
+                type="button"
+                className="nav-context-item"
+                role="menuitem"
+                onClick={() => {
+                  const targetId = rowMenu.item.id;
+                  setRowMenu(null);
+                  setCollapsed((prev) => ({ ...prev, [targetId]: false }));
+                  void createPage(targetId);
+                }}
+              >
+                <Plus size={14} />
+                <span>{t.newSubPage}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="nav-context-item"
+              role="menuitem"
+              onClick={() => {
+                const target = rowMenu.item;
+                setRowMenu(null);
+                void openInSplit(target.id, target.type);
+              }}
+            >
+              <Columns2 size={14} />
+              <span>{locale === 'zh' ? '分屏打开' : 'Open in split'}</span>
+            </button>
+            <button
+              type="button"
+              className="nav-context-item"
+              role="menuitem"
+              onClick={() => {
+                const targetId = rowMenu.item.id;
+                setRowMenu(null);
+                toggleFavorite(targetId);
+              }}
+            >
+              <Star
+                size={14}
+                fill={favoriteSet.has(rowMenu.item.id) ? 'currentColor' : 'none'}
+                className={favoriteSet.has(rowMenu.item.id) ? 'is-favorited' : ''}
+              />
+              <span>
+                {favoriteSet.has(rowMenu.item.id)
+                  ? locale === 'zh'
+                    ? '取消收藏'
+                    : 'Remove favorite'
+                  : locale === 'zh'
+                    ? '收藏置顶'
+                    : 'Add to favorites'}
+              </span>
+            </button>
+            <div className="nav-context-sep" />
+            <button
+              type="button"
+              className="nav-context-item danger"
+              role="menuitem"
+              onClick={() => {
+                const targetId = rowMenu.item.id;
+                setRowMenu(null);
+                void deleteItem(targetId);
+              }}
+            >
+              <Trash2 size={14} />
+              <span>{t.moveToTrash}</span>
+            </button>
+          </div>,
+          document.body,
+        )}
       <IconPicker
         open={Boolean(iconPickerTarget)}
         anchorEl={iconPickerTarget?.anchorEl ?? null}
