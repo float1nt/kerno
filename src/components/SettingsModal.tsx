@@ -3,8 +3,10 @@ import {
   Activity,
   Check,
   Copy,
+  Download,
   Eye,
   EyeOff,
+  FolderOutput,
   HardDrive,
   KeyRound,
   Loader2,
@@ -65,6 +67,7 @@ export function SettingsModal() {
   const aiProbeResults = useWorkspaceStore((s) => s.aiProbeResults);
   const setAiProbeResult = useWorkspaceStore((s) => s.setAiProbeResult);
   const showToast = useWorkspaceStore((s) => s.showToast);
+  const flushActiveEditor = useWorkspaceStore((s) => s.flushActiveEditor);
   const { locale, t } = useI18n();
 
   const [info, setInfo] = useState<WorkspaceInfo | null>(null);
@@ -79,6 +82,7 @@ export function SettingsModal() {
   const [probingId, setProbingId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [cleaning, setCleaning] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   const loadInfo = async () => {
     try {
@@ -222,6 +226,39 @@ export function SettingsModal() {
       showToast(t.settingsGcToastErr(err instanceof Error ? err.message : String(err)));
     } finally {
       setCleaning(false);
+    }
+  };
+
+  const handleExportMarkdownDir = async () => {
+    setExporting(true);
+    try {
+      await flushActiveEditor();
+      const res = await apiClient.exportMarkdownDirectory();
+      showToast(t.toastMdExported(res.page_count, res.database_count, res.asset_count, res.export_dir));
+    } catch (err) {
+      showToast(t.toastExportFailed(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleExportJson = async () => {
+    setExporting(true);
+    try {
+      await flushActiveEditor();
+      const payload = await apiClient.exportWorkspace();
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `kerno-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(t.toastJsonExported);
+    } catch (err) {
+      showToast(t.toastExportFailed(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -855,6 +892,40 @@ export function SettingsModal() {
                 ) : (
                   <div className="schema-hint">{t.settingsLoadingInfo}</div>
                 )}
+
+                <div className="settings-section">
+                  <div className="settings-section-head">
+                    <span className="settings-sub-label">
+                      {locale === 'zh' ? '工作区备份' : 'Workspace Backup'}
+                    </span>
+                  </div>
+                  <div className="settings-group-card">
+                    <div className="settings-meta-row">
+                      <span>{t.exportMdTitle}</span>
+                      <button
+                        type="button"
+                        className="subtle-btn"
+                        disabled={exporting}
+                        onClick={() => void handleExportMarkdownDir()}
+                      >
+                        <FolderOutput size={ICON_SIZE.sm} />
+                        {locale === 'zh' ? '导出' : 'Export'}
+                      </button>
+                    </div>
+                    <div className="settings-meta-row">
+                      <span>{t.exportJsonTitle}</span>
+                      <button
+                        type="button"
+                        className="subtle-btn"
+                        disabled={exporting}
+                        onClick={() => void handleExportJson()}
+                      >
+                        <Download size={ICON_SIZE.sm} />
+                        {locale === 'zh' ? '下载' : 'Download'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
 
                 <div className="settings-section">
                   <div className="settings-section-head">

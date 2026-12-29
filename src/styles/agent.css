@@ -158,11 +158,11 @@
 .agent-quick-chip {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 9px;
   width: 100%;
-  padding: 10px 12px;
+  padding: 8px 11px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 9px;
   background: var(--bg-elevated);
   color: var(--text);
   text-align: left;
@@ -181,9 +181,9 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
   background: var(--bg-subtle);
   color: var(--accent-text);
   flex-shrink: 0;
@@ -192,22 +192,13 @@
 .agent-quick-chip:hover .agent-quick-ic {
   background: var(--accent-soft);
 }
-.agent-quick-copy {
+.agent-quick-label {
   flex: 1;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.agent-quick-copy strong {
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text);
   line-height: 1.3;
-}
-.agent-quick-copy span {
-  font-size: 11.5px;
-  color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

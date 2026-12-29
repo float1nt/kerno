@@ -257,6 +257,7 @@ kbd {
 }
 
 .sidebar-footer {
+  position: relative;
   border-top: 1px solid var(--border);
   padding-top: 8px;
   display: flex;
@@ -1751,56 +1752,50 @@ body.is-col-resizing * {
   color: var(--accent);
 }
 
-/* ==================== Import / Export Popover & Toast ==================== */
+/* ==================== Import Popover & Toast ==================== */
 .io-popover {
   position: absolute;
-  left: 8px;
-  right: 8px;
-  bottom: 52px;
+  right: 0;
+  bottom: calc(100% + 6px);
+  min-width: 156px;
+  padding: 4px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
+  border-radius: 9px;
   box-shadow: var(--shadow-lg);
   z-index: 50;
-  overflow: hidden;
-}
-.io-menu-list {
-  padding: 6px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
+  animation: kerno-pop-in 0.12s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .io-menu-item {
   display: flex;
-  align-items: flex-start;
-  gap: 9px;
+  align-items: center;
+  gap: 8px;
   width: 100%;
+  height: 32px;
   text-align: left;
   border: none;
   background: transparent;
-  padding: 8px 9px;
+  padding: 0 9px;
   border-radius: 6px;
   cursor: pointer;
   color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+.io-menu-item > svg {
+  flex-shrink: 0;
+  color: var(--text-muted);
 }
 .io-menu-item:hover {
   background: var(--bg-hover);
 }
-.io-menu-item strong {
-  display: block;
-  font-size: 12.5px;
-  font-weight: 600;
-}
-.io-menu-item span {
-  display: block;
-  font-size: 11px;
-  color: var(--text-muted);
-  margin-top: 1px;
-}
-.io-divider {
-  height: 1px;
-  background: var(--border);
-  margin: 4px 6px;
+.io-menu-item:hover > svg {
+  color: var(--text);
 }
 .toast-banner {
   position: fixed;

@@ -833,11 +833,6 @@ export function AgentDrawer() {
                   <div className="agent-empty-title">
                     {locale === 'zh' ? '与当前知识库协同创作' : 'Collaborate with your workspace'}
                   </div>
-                  <p className="agent-empty-sub">
-                    {locale === 'zh'
-                      ? '调度本机 AI 引擎安全读写当前知识库，支持多轮续接、历史归档与一键撤销。'
-                      : 'Dispatch local AI engines with multi-turn resume, saved history, and 1-click undo.'}
-                  </p>
                 </div>
                 <div className="agent-quick-list">
                   {quickPrompts.map((q) => {
@@ -853,10 +848,7 @@ export function AgentDrawer() {
                         <span className="agent-quick-ic">
                           <QIcon size={14} />
                         </span>
-                        <div className="agent-quick-copy">
-                          <strong>{q.title}</strong>
-                          <span>{q.prompt}</span>
-                        </div>
+                        <span className="agent-quick-label">{q.title}</span>
                         <ArrowRight size={13} className="agent-quick-arrow" />
                       </button>
                     );

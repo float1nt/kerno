@@ -1257,40 +1257,34 @@ function InnerBlockNoteEditor({
                   <Download size={14} /> {locale === 'zh' ? '导出' : 'Export'}
                 </button>
                 {exportMenuOpen && (
-                  <div className="page-export-menu">
+                  <div className="page-export-menu" role="menu">
                     <button
                       type="button"
                       className="page-export-item"
+                      role="menuitem"
                       onClick={handleExportSingleMarkdown}
                     >
                       <FileDown size={14} />
-                      <div>
-                        <strong>{locale === 'zh' ? '导出 Markdown (.md)' : 'Export Markdown (.md)'}</strong>
-                        <span>{locale === 'zh' ? '含公式、Mermaid 与提示框' : 'Includes math, Mermaid & callouts'}</span>
-                      </div>
+                      <span>{locale === 'zh' ? '导出 Markdown' : 'Export Markdown'}</span>
                     </button>
                     <button
                       type="button"
                       className="page-export-item"
+                      role="menuitem"
                       onClick={() => void handleCopySingleMarkdown()}
                     >
                       <Copy size={14} />
-                      <div>
-                        <strong>{locale === 'zh' ? '复制为 Markdown' : 'Copy as Markdown'}</strong>
-                        <span>{locale === 'zh' ? '直接粘贴到飞书 / GitHub' : 'Ready to paste anywhere'}</span>
-                      </div>
+                      <span>{locale === 'zh' ? '复制为 Markdown' : 'Copy as Markdown'}</span>
                     </button>
                     <div className="page-export-sep" />
                     <button
                       type="button"
                       className="page-export-item"
+                      role="menuitem"
                       onClick={handlePrintPdf}
                     >
                       <Printer size={14} />
-                      <div>
-                        <strong>{locale === 'zh' ? '导出 / 打印 PDF' : 'Export / Print PDF'}</strong>
-                        <span>{locale === 'zh' ? '纯净白底矢量排版' : 'Clean print-grade layout'}</span>
-                      </div>
+                      <span>{locale === 'zh' ? '打印 / 导出 PDF' : 'Print / Export PDF'}</span>
                     </button>
                   </div>
                 )}

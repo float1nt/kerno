@@ -1,12 +1,11 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
   Columns2,
   Database,
-  Download,
   FilePlus,
-  FolderOutput,
+  FileUp,
   FolderUp,
   Plus,
   RotateCcw,
@@ -68,7 +67,7 @@ export function Sidebar() {
 
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [favoritesCollapsed, setFavoritesCollapsed] = useState(false);
-  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [importMenuOpen, setImportMenuOpen] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
   const [resizing, setResizing] = useState(false);
   const [iconPickerTarget, setIconPickerTarget] = useState<{
@@ -86,6 +85,25 @@ export function Sidebar() {
 
   const mdFileInputRef = useRef<HTMLInputElement | null>(null);
   const mdDirInputRef = useRef<HTMLInputElement | null>(null);
+  const importMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!importMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (importMenuRef.current && !importMenuRef.current.contains(e.target as Node)) {
+        setImportMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setImportMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [importMenuOpen]);
 
   // 使用 nav_parent_id 组装树（包含位于缩进块内的子页面，绝不丢失节点）
   const navById = new Map(navItems.map((n) => [n.id, n]));
@@ -104,39 +122,6 @@ export function Sidebar() {
   for (const list of byParent.values()) {
     list.sort((a, b) => (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0));
   }
-
-  const handleExportJson = async () => {
-    setExportMenuOpen(false);
-    setBusyAction(true);
-    try {
-      await flushActiveEditor();
-      const payload = await apiClient.exportWorkspace();
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `kerno-backup-${new Date().toISOString().slice(0, 10)}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-      showToast(t.toastJsonExported);
-    } finally {
-      setBusyAction(false);
-    }
-  };
-
-  const handleExportMarkdownDir = async () => {
-    setExportMenuOpen(false);
-    setBusyAction(true);
-    try {
-      await flushActiveEditor();
-      const res = await apiClient.exportMarkdownDirectory();
-      showToast(t.toastMdExported(res.page_count, res.database_count, res.asset_count, res.export_dir));
-    } catch (err) {
-      showToast(t.toastExportFailed(err instanceof Error ? err.message : String(err)));
-    } finally {
-      setBusyAction(false);
-    }
-  };
 
   const handleImportFileList = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
@@ -587,12 +572,12 @@ export function Sidebar() {
         onChange={(e) => void handleImportFileList(e.target.files)}
       />
 
-      <div className="sidebar-footer">
+      <div ref={importMenuRef} className="sidebar-footer">
         <button
           type="button"
           className="sidebar-footer-btn"
           onClick={() => {
-            setExportMenuOpen(false);
+            setImportMenuOpen(false);
             setTrashOpen(!trashOpen);
           }}
         >
@@ -604,72 +589,41 @@ export function Sidebar() {
           disabled={busyAction}
           onClick={() => {
             setTrashOpen(false);
-            setExportMenuOpen((v) => !v);
+            setImportMenuOpen((v) => !v);
           }}
         >
-          <FolderOutput size={13} /> {busyAction ? t.processing : t.importExport}
+          <Upload size={13} /> {busyAction ? t.processing : t.importBtn}
         </button>
-      </div>
 
-      {exportMenuOpen && (
-        <div className="io-popover">
-          <div className="trash-header">
-            <strong>{t.ioTitle}</strong>
-            <button type="button" onClick={() => setExportMenuOpen(false)}>
-              <X size={14} />
-            </button>
-          </div>
-          <div className="io-menu-list">
+        {importMenuOpen && (
+          <div className="io-popover" role="menu">
             <button
               type="button"
               className="io-menu-item"
+              role="menuitem"
               onClick={() => {
-                setExportMenuOpen(false);
+                setImportMenuOpen(false);
                 mdDirInputRef.current?.click();
               }}
             >
-              <FolderUp size={15} />
-              <div>
-                <strong>{t.importFolderTitle}</strong>
-                <span>{t.importFolderSub}</span>
-              </div>
+              <FolderUp size={14} />
+              <span>{t.importFolderTitle}</span>
             </button>
             <button
               type="button"
               className="io-menu-item"
+              role="menuitem"
               onClick={() => {
-                setExportMenuOpen(false);
+                setImportMenuOpen(false);
                 mdFileInputRef.current?.click();
               }}
             >
-              <Upload size={15} />
-              <div>
-                <strong>{t.importFilesTitle}</strong>
-                <span>{t.importFilesSub}</span>
-              </div>
-            </button>
-            <div className="io-divider" />
-            <button
-              type="button"
-              className="io-menu-item"
-              onClick={() => void handleExportMarkdownDir()}
-            >
-              <FolderOutput size={15} />
-              <div>
-                <strong>{t.exportMdTitle}</strong>
-                <span>{t.exportMdSub}</span>
-              </div>
-            </button>
-            <button type="button" className="io-menu-item" onClick={() => void handleExportJson()}>
-              <Download size={15} />
-              <div>
-                <strong>{t.exportJsonTitle}</strong>
-                <span>{t.exportJsonSub}</span>
-              </div>
+              <FileUp size={14} />
+              <span>{t.importFilesTitle}</span>
             </button>
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
       {trashOpen && (
         <div className="trash-popover">
