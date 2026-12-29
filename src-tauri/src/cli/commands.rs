@@ -26,7 +26,7 @@ use crate::models::{
 use crate::mutation_engine::{apply_ops, undo_tx};
 use crate::query_compiler::{execute_two_stage_view_query, parse_block_row};
 use crate::query_engine::{
-    export_workspace_json, get_nav_tree, get_trash, load_page, search_fts,
+    export_workspace_json, get_nav_tree, get_trash, load_page, search_fts_filtered,
 };
 use crate::rank::{generate_key_after, generate_n_keys_after};
 
@@ -314,20 +314,14 @@ pub fn cmd_search(
     filter_type: &str,
     as_json: bool,
 ) -> CliResult<String> {
-    let capped = limit.clamp(1, MAX_SEARCH_LIMIT);
-    let mut hits = search_fts(&state.conn, query, capped)?;
-    match filter_type {
-        "all" => {}
-        "page" => hits.retain(|h| h.block_type == "page"),
-        "database" => hits.retain(|h| h.block_type == "database"),
-        "block" => hits.retain(|h| h.block_type != "page" && h.block_type != "database"),
-        other => {
-            return Err(CliError::usage(format!(
-                "Invalid --type '{}'. Expected: all, page, database, or block.",
-                other
-            )))
-        }
+    if !matches!(filter_type, "all" | "page" | "database" | "block") {
+        return Err(CliError::usage(format!(
+            "Invalid --type '{}'. Expected: all, page, database, or block.",
+            filter_type
+        )));
     }
+    let capped = limit.clamp(1, MAX_SEARCH_LIMIT);
+    let hits = search_fts_filtered(&state.conn, query, capped, filter_type)?;
     if as_json {
         to_json_pretty(&json!({ "query": query, "count": hits.len(), "hits": hits }))
     } else {

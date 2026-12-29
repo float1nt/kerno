@@ -1608,4 +1608,73 @@ mod tests {
         }
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn chinese_phrase_search_ranks_exact_and_contiguous_before_loose_and_filters_type_before_limit() {
+        let (state, dir) = make_temp_state(false);
+        {
+            let mut conn = state.write_conn.lock().unwrap();
+            let mut clk = state.clock.lock().unwrap();
+
+            let titles = ["构架", "架构", "架构师", "全员架构", "架子与结构"];
+            let mut page_ids = Vec::new();
+            let mut ops = Vec::new();
+            for (idx, t) in titles.iter().enumerate() {
+                let id = Uuid::now_v7().to_string();
+                page_ids.push((id.clone(), *t));
+                ops.push(MutationOp::UpsertBlock {
+                    id: id.clone(),
+                    parent_id: None,
+                    page_id: id,
+                    block_type: "page".into(),
+                    rank: format!("a{}", idx),
+                    content: json!({ "title": t, "icon": "icon:file-text" }),
+                    plain_text: (*t).into(),
+                    mentions: vec![],
+                });
+            }
+            // 再加 5 个正文块包含精确短语「目标关键词」，以及 1 个页面标题包含「目标关键词」，验证 --type page --limit 1 不会返回空
+            let target_page = Uuid::now_v7().to_string();
+            ops.push(MutationOp::UpsertBlock {
+                id: target_page.clone(),
+                parent_id: None,
+                page_id: target_page.clone(),
+                block_type: "page".into(),
+                rank: "z0".into(),
+                content: json!({ "title": "目标关键词页", "icon": "icon:file-text" }),
+                plain_text: "目标关键词页".into(),
+                mentions: vec![],
+            });
+            for i in 0..5usize {
+                ops.push(MutationOp::UpsertBlock {
+                    id: Uuid::now_v7().to_string(),
+                    parent_id: Some(target_page.clone()),
+                    page_id: target_page.clone(),
+                    block_type: "paragraph".into(),
+                    rank: format!("b{}", i),
+                    content: json!({ "inlineContent": [{ "type": "text", "text": "目标关键词 目标关键词" }] }),
+                    plain_text: "目标关键词 目标关键词".into(),
+                    mentions: vec![],
+                });
+            }
+            apply_ops(&mut conn, &mut clk, &ops, false).unwrap();
+
+            let hits = crate::query_engine::search_fts(&conn, "架构", 10).unwrap();
+            let ranked_titles: Vec<String> = hits.iter().map(|h| h.page_title.clone()).collect();
+            assert_eq!(ranked_titles.len(), 5);
+            assert_eq!(ranked_titles[0], "架构");
+            assert_eq!(ranked_titles[1], "架构师");
+            assert_eq!(ranked_titles[2], "全员架构");
+            assert!(ranked_titles[3..].contains(&"构架".to_string()));
+            assert!(ranked_titles[3..].contains(&"架子与结构".to_string()));
+
+            // 类型过滤必须先于 LIMIT 生效：limit=1 时仍必须返回目标页面而不是空数组
+            let page_only =
+                crate::query_engine::search_fts_filtered(&conn, "目标关键词", 1, "page").unwrap();
+            assert_eq!(page_only.len(), 1);
+            assert_eq!(page_only[0].block_id, target_page);
+            assert_eq!(page_only[0].block_type, "page");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

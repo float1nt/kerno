@@ -47,6 +47,132 @@ function assertInsideRoot(rootDir: string, targetPath: string): string {
 // 一、真实 Markdown 目录树导出
 // ============================================================
 
+export function exportDatabaseMarkdownDirectory(
+  db: DatabaseSync,
+  query: QueryEngine,
+  dbId: string,
+  assetsDir: string,
+  exportsBaseDir: string,
+): MarkdownExportResult {
+  const allRowsRaw = db
+    .prepare('SELECT * FROM blocks WHERE deleted_at IS NULL ORDER BY rank ASC')
+    .all() as Array<Record<string, unknown>>;
+  const allBlocks = allRowsRaw.map((r) => parseBlockRow(r));
+  const dbBlock = allBlocks.find((b) => b.id === dbId && b.type === 'database');
+  if (!dbBlock) {
+    throw new Error(`Database not found: ${dbId}`);
+  }
+
+  const dbTitle =
+    String((dbBlock.content as { title?: string }).title || dbBlock.plain_text || '未命名数据库');
+  const now = new Date();
+  const stamp = now.toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const folderStem = sanitizeFilename(dbTitle, 'database-export');
+  const exportRoot = path.join(exportsBaseDir, `${folderStem}-${stamp}`);
+  fs.mkdirSync(exportRoot, { recursive: true });
+
+  const byParent = new Map<string, BlockRow[]>();
+  for (const b of allBlocks) {
+    const key = b.parent_id ?? '__ROOT__';
+    const list = byParent.get(key) ?? [];
+    list.push(b);
+    byParent.set(key, list);
+  }
+
+  const PAGE_SIZE = 2000;
+  const first = query.queryDatabaseView({ db_id: dbId, sorts: [], limit: PAGE_SIZE, offset: 0 });
+  const rows = [...first.rows];
+  const seen = new Set(rows.map((r) => r.block.id));
+  let offset = rows.length;
+  while (rows.length < first.total) {
+    const batch = query.queryDatabaseView({ db_id: dbId, sorts: [], limit: PAGE_SIZE, offset });
+    if (batch.rows.length === 0) break;
+    offset += batch.rows.length;
+    for (const r of batch.rows) {
+      if (!seen.has(r.block.id)) {
+        seen.add(r.block.id);
+        rows.push(r);
+      }
+    }
+  }
+
+  const headers = ['标题', ...first.property_defs.map((p) => p.name)];
+  const escMd = (v: string) => v.replace(/\|/g, '\\|').replace(/\n/g, ' ');
+  const escCsv = (v: string) =>
+    v.includes(',') || v.includes('"') || v.includes('\n') ? `"${v.replace(/"/g, '""')}"` : v;
+  const mdLines = [
+    `# ${dbTitle}`,
+    '',
+    `| ${headers.map(escMd).join(' | ')} |`,
+    `| ${headers.map(() => '---').join(' | ')} |`,
+  ];
+  const csvLines = [headers.map(escCsv).join(',')];
+  const files: string[] = [];
+  const usedStems = new Set<string>([folderStem.toLowerCase()]);
+
+  for (const row of rows) {
+    const rowTitle = String(
+      (row.block.content as { title?: string }).title || row.block.plain_text || '无标题',
+    );
+    const base = sanitizeFilename(rowTitle, row.block.id.slice(0, 8));
+    let stem = base;
+    let idx = 2;
+    while (usedStems.has(stem.toLowerCase())) {
+      stem = `${base}-${idx++}`;
+    }
+    usedStems.add(stem.toLowerCase());
+    const rel = `${stem}.md`;
+    const abs = assertInsideRoot(exportRoot, path.join(exportRoot, rel));
+
+    const bodyLines: string[] = [`# ${rowTitle}`, ''];
+    const walk = (pid: string, depth: number) => {
+      for (const blk of byParent.get(pid) ?? []) {
+        if (blk.type === 'page' || blk.type === 'database') continue;
+        if (blk.plain_text.trim()) {
+          bodyLines.push(`${'  '.repeat(depth)}${blk.plain_text}`);
+          bodyLines.push('');
+        }
+        walk(blk.id, depth + 1);
+      }
+    };
+    walk(row.block.id, 0);
+    fs.writeFileSync(abs, `${bodyLines.join('\n')}\n`, 'utf-8');
+    files.push(rel);
+
+    const vals = first.property_defs.map((p) => {
+      const c = row.properties[p.id];
+      if (!c) return '';
+      if (p.prop_type === 'number') return c.num !== null ? String(c.num) : '';
+      if (p.prop_type === 'checkbox') return c.num === 1 ? 'true' : 'false';
+      if (p.prop_type === 'relation') return (c.relations ?? []).map((r) => r.target_title).join(', ');
+      return c.text ?? (c.multi ?? []).join(', ');
+    });
+    mdLines.push(`| ${[`[${escMd(rowTitle)}](./${rel})`, ...vals.map(escMd)].join(' | ')} |`);
+    csvLines.push([rowTitle, ...vals].map(escCsv).join(','));
+  }
+
+  const indexMd = `${folderStem}.md`;
+  fs.writeFileSync(assertInsideRoot(exportRoot, path.join(exportRoot, indexMd)), `${mdLines.join('\n')}\n`, 'utf-8');
+  files.push(indexMd);
+  const indexCsv = `${folderStem}.csv`;
+  fs.writeFileSync(
+    assertInsideRoot(exportRoot, path.join(exportRoot, indexCsv)),
+    `\uFEFF${csvLines.join('\n')}\n`,
+    'utf-8',
+  );
+  files.push(indexCsv);
+
+  void assetsDir;
+  return {
+    export_dir: exportRoot,
+    exported_at: now.toISOString(),
+    page_count: rows.length,
+    database_count: 1,
+    asset_count: 0,
+    files,
+  };
+}
+
 export function exportMarkdownDirectory(
   db: DatabaseSync,
   queryEngine: QueryEngine,

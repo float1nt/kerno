@@ -155,29 +155,59 @@ export function AgentDrawer() {
     }
   }, []);
 
+  const [persistErrorMap, setPersistErrorMap] = useState<Record<string, string>>({});
+  const persistErrorMapRef = useRef<Record<string, string>>({});
+  persistErrorMapRef.current = persistErrorMap;
+
   const persistThreadRuntime = useCallback(
-    async (thread: AgentThreadRuntime, releaseRunId?: string) => {
-      if (thread.runs.length === 0) return;
+    async (thread: AgentThreadRuntime, releaseRunId?: string): Promise<boolean> => {
+      if (thread.runs.length === 0) return true;
       const { summary, records } = buildThreadSnapshot(thread);
       try {
         await apiClient.saveAgentThreadSnapshot(summary, records);
+        setPersistErrorMap((prev) => {
+          if (!(thread.id in prev)) return prev;
+          const next = { ...prev };
+          delete next[thread.id];
+          return next;
+        });
         if (sessionStateRef.current.activeThreadId === thread.id) {
           localStorage.setItem(LAST_THREAD_KEY, thread.id);
         }
-        await refreshThreads();
-      } catch (err) {
-        console.error('Failed to persist agent thread:', err);
-      } finally {
         if (releaseRunId) {
           commitSessionState((prev) => releaseFinishedRunMapping(prev, releaseRunId));
         }
+        await refreshThreads();
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error('Failed to persist agent thread:', err);
+        setPersistErrorMap((prev) => ({ ...prev, [thread.id]: msg }));
+        showToast(
+          locale === 'zh'
+            ? `AI 对话记录保存失败（已保留内存结果，可点击重试）：${msg}`
+            : `Failed to save AI thread (kept in memory, click Retry): ${msg}`,
+        );
+        return false;
       }
     },
-    [commitSessionState, refreshThreads],
+    [commitSessionState, locale, refreshThreads, showToast],
   );
 
   const openThreadById = useCallback(
     async (threadId: string) => {
+      // 若该会话存在未成功落盘的内存最新快照，直接切回内存视图，绝不用磁盘旧记录覆盖
+      if (persistErrorMapRef.current[threadId] && sessionStateRef.current.threadsById[threadId]) {
+        commitSessionState((prev) => ({
+          ...prev,
+          activeThreadId: threadId,
+          loadRequestSeq: prev.loadRequestSeq + 1,
+          pendingLoadThreadId: null,
+        }));
+        setHistoryOpen(false);
+        return;
+      }
+
       let requestSeq = 0;
       commitSessionState((prev) => {
         const begun = beginLoadThread(prev, threadId);
@@ -808,6 +838,29 @@ export function AgentDrawer() {
       ) : (
         <>
           <div ref={feedRef} className="agent-feed">
+            {sessionState.activeThreadId &&
+              persistErrorMap[sessionState.activeThreadId] &&
+              activeThread && (
+                <div className="agent-auth-banner" role="alert">
+                  <div className="agent-auth-banner-text">
+                    {locale === 'zh'
+                      ? `本会话尚未保存到本地（${persistErrorMap[sessionState.activeThreadId]}）`
+                      : `Failed to save thread (${persistErrorMap[sessionState.activeThreadId]})`}
+                  </div>
+                  <div className="agent-auth-banner-actions">
+                    <button
+                      type="button"
+                      className="subtle-btn"
+                      onClick={() => {
+                        const lastRun = activeThread.runs[activeThread.runs.length - 1];
+                        void persistThreadRuntime(activeThread, lastRun?.id);
+                      }}
+                    >
+                      {locale === 'zh' ? '重试保存' : 'Retry save'}
+                    </button>
+                  </div>
+                </div>
+              )}
             {activeRunningJob && activeRunningJob.threadId !== sessionState.activeThreadId && (
               <button
                 type="button"

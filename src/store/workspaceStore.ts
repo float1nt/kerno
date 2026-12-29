@@ -783,16 +783,43 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set((s) => {
       const nextTabs = upsertTabList(s.tabs, { id: target!.id, type: resolvedType });
       persistJson('kerno:tabs', nextTabs);
+      const nextForward =
+        s.activeId && !s.deletedIds.has(s.activeId)
+          ? appendHistory(s.forwardStack, { id: s.activeId, type: s.activeType })
+          : s.forwardStack;
+
+      // 分屏模式下与 openTab 共用同一去重规则：若目标已在另一侧打开，直接聚焦该侧，绝不左右重复显示同一页面
+      if (s.splitId) {
+        if (s.focusedPane === 'primary' && target!.id === s.splitId) {
+          return {
+            tabs: nextTabs,
+            focusedPane: 'secondary',
+            activeId: s.splitId,
+            activeType: s.splitType,
+            activeBreadcrumb: null,
+            backStack: stack,
+            forwardStack: nextForward,
+          };
+        }
+        if (s.focusedPane === 'secondary' && target!.id === s.primaryId) {
+          return {
+            tabs: nextTabs,
+            focusedPane: 'primary',
+            activeId: s.primaryId,
+            activeType: s.primaryType,
+            activeBreadcrumb: null,
+            backStack: stack,
+            forwardStack: nextForward,
+          };
+        }
+      }
+
       const patch: Partial<WorkspaceState> = {
         tabs: nextTabs,
         activeId: target!.id,
         activeType: resolvedType,
-        saveStatus: 'saved',
         backStack: stack,
-        forwardStack:
-          s.activeId && !s.deletedIds.has(s.activeId)
-            ? appendHistory(s.forwardStack, { id: s.activeId, type: s.activeType })
-            : s.forwardStack,
+        forwardStack: nextForward,
       };
       if (s.splitId && s.focusedPane === 'secondary') {
         patch.splitId = target!.id;
@@ -830,16 +857,42 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set((s) => {
       const nextTabs = upsertTabList(s.tabs, { id: target!.id, type: resolvedType });
       persistJson('kerno:tabs', nextTabs);
+      const nextBack =
+        s.activeId && !s.deletedIds.has(s.activeId)
+          ? appendHistory(s.backStack, { id: s.activeId, type: s.activeType })
+          : s.backStack;
+
+      if (s.splitId) {
+        if (s.focusedPane === 'primary' && target!.id === s.splitId) {
+          return {
+            tabs: nextTabs,
+            focusedPane: 'secondary',
+            activeId: s.splitId,
+            activeType: s.splitType,
+            activeBreadcrumb: null,
+            forwardStack: stack,
+            backStack: nextBack,
+          };
+        }
+        if (s.focusedPane === 'secondary' && target!.id === s.primaryId) {
+          return {
+            tabs: nextTabs,
+            focusedPane: 'primary',
+            activeId: s.primaryId,
+            activeType: s.primaryType,
+            activeBreadcrumb: null,
+            forwardStack: stack,
+            backStack: nextBack,
+          };
+        }
+      }
+
       const patch: Partial<WorkspaceState> = {
         tabs: nextTabs,
         activeId: target!.id,
         activeType: resolvedType,
-        saveStatus: 'saved',
         forwardStack: stack,
-        backStack:
-          s.activeId && !s.deletedIds.has(s.activeId)
-            ? appendHistory(s.backStack, { id: s.activeId, type: s.activeType })
-            : s.backStack,
+        backStack: nextBack,
       };
       if (s.splitId && s.focusedPane === 'secondary') {
         patch.splitId = target!.id;

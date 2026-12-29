@@ -162,12 +162,32 @@ pub fn load_page(conn: &Connection, page_id: &str) -> Result<PageBundle> {
 }
 
 pub fn search_fts(conn: &Connection, raw_query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+    search_fts_filtered(conn, raw_query, limit, "all")
+}
+
+/// 全文检索（支持类型过滤先于 LIMIT 生效，并对精确标题 / 连续短语优先加权，宽松分词作为次级召回）
+pub fn search_fts_filtered(
+    conn: &Connection,
+    raw_query: &str,
+    limit: usize,
+    filter_type: &str,
+) -> Result<Vec<SearchHit>> {
     let match_expr = build_fts_match_query(raw_query);
-    if match_expr.is_empty() {
+    if match_expr.is_empty() || limit == 0 {
         return Ok(vec![]);
     }
 
-    let mut stmt = conn.prepare(
+    let type_clause = match filter_type {
+        "all" => "",
+        "page" => " AND b.type = 'page'",
+        "database" => " AND b.type = 'database'",
+        "block" => " AND b.type NOT IN ('page', 'database')",
+        _ => return Err(anyhow!("Invalid search filter type: {}", filter_type)),
+    };
+
+    // 先按类型过滤拉取宽候选集，再按连续短语与标题精确度重排后截断至 limit
+    let candidate_limit = (limit.saturating_mul(6)).clamp(60, 500);
+    let sql = format!(
         "SELECT
            b.id AS block_id,
            CASE WHEN b.type IN ('page', 'database') THEN b.id ELSE b.page_id END AS target_page_id,
@@ -179,11 +199,15 @@ pub fn search_fts(conn: &Connection, raw_query: &str, limit: usize) -> Result<Ve
          FROM blocks_fts
          JOIN blocks b ON b.seq = blocks_fts.rowid
          LEFT JOIN blocks p ON p.id = (CASE WHEN b.type IN ('page', 'database') THEN b.id ELSE b.page_id END)
-         WHERE blocks_fts MATCH ?1 AND b.deleted_at IS NULL
+         WHERE blocks_fts MATCH ?1 AND b.deleted_at IS NULL{}
          ORDER BY score ASC
          LIMIT ?2",
-    )?;
-    let rows = stmt.query_map(params![match_expr, limit as i64], |r| {
+        type_clause
+    );
+
+    let q_norm = raw_query.trim().to_lowercase();
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params![match_expr, candidate_limit as i64], |r| {
         let btype: String = r.get(2)?;
         let snippet_full: String = r.get(3)?;
         let p_content_str: Option<String> = r.get(5)?;
@@ -194,17 +218,55 @@ pub fn search_fts(conn: &Connection, raw_query: &str, limit: usize) -> Result<Ve
             .unwrap_or(json!({}));
         let def_icon = if btype == "database" { "🗂️" } else { "📄" };
         let (p_title, p_icon) = extract_title_icon(&p_val, p_plain.as_deref().unwrap_or(""), def_icon);
-        Ok(SearchHit {
-            block_id: r.get(0)?,
-            page_id: r.get(1)?,
-            page_title: p_title,
-            page_icon: p_icon,
-            block_type: btype,
-            snippet: snippet_full.chars().take(160).collect(),
-            score: r.get(4)?,
-        })
+        let raw_score: f64 = r.get(4)?;
+        Ok((
+            SearchHit {
+                block_id: r.get(0)?,
+                page_id: r.get(1)?,
+                page_title: p_title,
+                page_icon: p_icon,
+                block_type: btype,
+                snippet: snippet_full.chars().take(160).collect(),
+                score: raw_score,
+            },
+            snippet_full,
+        ))
     })?;
-    Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+
+    let mut ranked: Vec<(u8, usize, f64, SearchHit)> = Vec::new();
+    for row in rows {
+        let (hit, snippet_full) = row?;
+        let is_container = hit.block_type == "page" || hit.block_type == "database";
+        let title_lower = hit.page_title.to_lowercase();
+        let text_lower = snippet_full.to_lowercase();
+
+        // 0: 标题精确相等  1: 标题前缀连续命中  2: 标题连续包含  3: 正文连续短语包含  4: 宽松分词召回
+        let tier: u8 = if !q_norm.is_empty() && is_container && title_lower == q_norm {
+            0
+        } else if !q_norm.is_empty() && is_container && title_lower.starts_with(&q_norm) {
+            1
+        } else if !q_norm.is_empty() && is_container && title_lower.contains(&q_norm) {
+            2
+        } else if !q_norm.is_empty() && text_lower.contains(&q_norm) {
+            3
+        } else {
+            4
+        };
+        let len_tie = if is_container {
+            hit.page_title.chars().count()
+        } else {
+            snippet_full.chars().count()
+        };
+        ranked.push((tier, len_tie, hit.score, hit));
+    }
+
+    ranked.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+
+    Ok(ranked.into_iter().take(limit).map(|(_, _, _, h)| h).collect())
 }
 
 pub fn get_trash(conn: &Connection) -> Result<Vec<TrashItem>> {

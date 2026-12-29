@@ -155,3 +155,46 @@ test('per-pane split save state isolates external reload and preserves unsaved d
     useWorkspaceStore.setState({ refreshNav: origRefreshNav, showToast: origShowToast });
   }
 });
+
+test('split view goBack and goForward focus the existing opposite pane instead of duplicating the same page', async () => {
+  const { useWorkspaceStore } = await import('../store/workspaceStore.ts');
+
+  useWorkspaceStore.setState({
+    navItems: [
+      { id: 'page-A', title: '页面A', icon: 'icon:file-text', type: 'page', parent_id: null, nav_parent_id: null, page_id: 'page-A', rank: 'a0', updated_at: 1000 },
+      { id: 'page-B', title: '页面B', icon: 'icon:file-text', type: 'page', parent_id: null, nav_parent_id: null, page_id: 'page-B', rank: 'a1', updated_at: 1000 },
+    ],
+    tabs: [
+      { id: 'page-A', type: 'page' },
+      { id: 'page-B', type: 'page' },
+    ],
+    primaryId: 'page-B',
+    primaryType: 'page',
+    splitId: 'page-A',
+    splitType: 'page',
+    focusedPane: 'primary',
+    activeId: 'page-B',
+    activeType: 'page',
+    backStack: [{ id: 'page-A', type: 'page' }],
+    forwardStack: [],
+    deletedIds: new Set(),
+    flushHandlers: {},
+    paneSaveStatus: { primary: 'saved', secondary: 'saved' },
+    saveStatus: 'saved',
+  });
+
+  await useWorkspaceStore.getState().goBack();
+  let st = useWorkspaceStore.getState();
+  // 左侧 B 不应变成 A，而是聚焦已经在右侧的 A，保持左右两侧页面 ID 始终不同
+  assert.equal(st.primaryId, 'page-B');
+  assert.equal(st.splitId, 'page-A');
+  assert.equal(st.focusedPane, 'secondary');
+  assert.equal(st.activeId, 'page-A');
+
+  await useWorkspaceStore.getState().goForward();
+  st = useWorkspaceStore.getState();
+  assert.equal(st.primaryId, 'page-B');
+  assert.equal(st.splitId, 'page-A');
+  assert.equal(st.focusedPane, 'primary');
+  assert.equal(st.activeId, 'page-B');
+});

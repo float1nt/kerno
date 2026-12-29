@@ -4,7 +4,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openWorkspace } from './db.ts';
-import { exportMarkdownDirectory, importMarkdownFiles } from './markdownIO.ts';
+import {
+  exportDatabaseMarkdownDirectory,
+  exportMarkdownDirectory,
+  importMarkdownFiles,
+} from './markdownIO.ts';
 import type {
   BoardQuerySpec,
   MarkdownImportAsset,
@@ -138,6 +142,22 @@ const server = http.createServer(async (req, res) => {
     // GET /api/export  （JSON 全量备份）
     if (req.method === 'GET' && pathname === '/api/export') {
       sendJson(res, 200, runtime.query.exportWorkspace());
+      return;
+    }
+
+    // POST /api/databases/:id/export/markdown  （单库全部文档导出）
+    const dbExportMatch =
+      req.method === 'POST' && pathname.match(/^\/api\/databases\/([^/]+)\/export\/markdown$/);
+    if (dbExportMatch) {
+      const dbId = decodeURIComponent(dbExportMatch[1]);
+      const result = exportDatabaseMarkdownDirectory(
+        runtime.db,
+        runtime.query,
+        dbId,
+        runtime.assetsDir,
+        EXPORTS_DIR,
+      );
+      sendJson(res, 200, result);
       return;
     }
 

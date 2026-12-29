@@ -77,7 +77,7 @@ export function DatabaseHost({
   const registerEditorActions = useWorkspaceStore((s) => s.registerEditorActions);
   const bumpDbVersion = useWorkspaceStore((s) => s.bumpDbVersion);
   const dbVersion = useWorkspaceStore((s) => s.dbVersionMap[dbId] ?? 0);
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
 
   const [tableData, setTableData] = useState<ViewQueryResult | null>(null);
   const [boardData, setBoardData] = useState<BoardQueryResult | null>(null);
@@ -201,6 +201,18 @@ export function DatabaseHost({
       ? activeView.config.date_prop_id
       : (dateProps[0]?.id ?? '');
 
+  const [tableLimit, setTableLimit] = useState(100);
+  const [boardPerColLimit, setBoardPerColLimit] = useState(30);
+  const [calendarLimit, setCalendarLimit] = useState(300);
+  const [loadingMore, setLoadingMore] = useState(false);
+
+  // 切换数据库或视图时重置分页上限
+  useEffect(() => {
+    setTableLimit(100);
+    setBoardPerColLimit(30);
+    setCalendarLimit(300);
+  }, [dbId, activeViewId]);
+
   /** 拉取当前视图数据（按原始字符串 key 稳定依赖，彻底杜绝 setViews 触发无限重查抖动） */
   const fetchData = useCallback(
     async (retryCount = 0) => {
@@ -215,7 +227,7 @@ export function DatabaseHost({
             group_prop_id: resolvedGroupPropId,
             filter: activeFilter,
             sorts: activeSorts,
-            per_column_limit: 30,
+            per_column_limit: boardPerColLimit,
           });
           setBoardData(res);
           setTableData(null);
@@ -225,6 +237,7 @@ export function DatabaseHost({
           setDbIcon(String((res.db.content as { icon?: string }).icon || 'icon:database:blue'));
           if (!activeViewId && res.views[0]) setActiveViewId(res.views[0].id);
           setLoading(false);
+          setLoadingMore(false);
           return;
         }
 
@@ -249,7 +262,7 @@ export function DatabaseHost({
           db_id: dbId,
           filter: effectiveFilter,
           sorts: activeSorts,
-          limit: curViewType === 'calendar' ? 300 : 100,
+          limit: curViewType === 'calendar' ? calendarLimit : tableLimit,
           offset: 0,
         });
 
@@ -264,6 +277,7 @@ export function DatabaseHost({
           setActiveViewId(res.views[0].id);
         }
         setLoading(false);
+        setLoadingMore(false);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes('Database not found') && retryCount < 4) {
@@ -274,6 +288,7 @@ export function DatabaseHost({
           setNotFound(true);
         }
         setLoading(false);
+        setLoadingMore(false);
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -287,6 +302,9 @@ export function DatabaseHost({
       calYear,
       calMonth,
       mergeServerViews,
+      tableLimit,
+      boardPerColLimit,
+      calendarLimit,
     ],
   );
 
@@ -1082,6 +1100,88 @@ export function DatabaseHost({
               onDeleteProperty={(propId) => void handleDeleteProperty(propId)}
             />
           )}
+
+          {activeViewType === 'board' &&
+            boardData &&
+            boardData.columns.some((c) => c.rows.length < c.total) && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 10,
+                  padding: '10px 0 4px',
+                  fontSize: 12,
+                  color: 'var(--text-muted)',
+                }}
+              >
+                <span>
+                  {locale === 'zh'
+                    ? `每列当前最多显示 ${boardPerColLimit} 条`
+                    : `Showing up to ${boardPerColLimit} cards per column`}
+                </span>
+                <button
+                  type="button"
+                  className="subtle-btn"
+                  disabled={loadingMore}
+                  onClick={() => {
+                    setLoadingMore(true);
+                    setBoardPerColLimit((n) => n + 30);
+                  }}
+                >
+                  {loadingMore
+                    ? locale === 'zh'
+                      ? '加载中…'
+                      : 'Loading…'
+                    : locale === 'zh'
+                      ? '加载更多'
+                      : 'Load more'}
+                </button>
+              </div>
+            )}
+
+          {activeViewType !== 'board' &&
+            tableData &&
+            tableData.rows.length < tableData.total && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 10,
+                  padding: '10px 0 4px',
+                  fontSize: 12,
+                  color: 'var(--text-muted)',
+                }}
+              >
+                <span>
+                  {locale === 'zh'
+                    ? `已加载 ${tableData.rows.length} / ${tableData.total} 条`
+                    : `Showing ${tableData.rows.length} of ${tableData.total}`}
+                </span>
+                <button
+                  type="button"
+                  className="subtle-btn"
+                  disabled={loadingMore}
+                  onClick={() => {
+                    setLoadingMore(true);
+                    if (activeViewType === 'calendar') {
+                      setCalendarLimit((n) => n + 300);
+                    } else {
+                      setTableLimit((n) => n + 100);
+                    }
+                  }}
+                >
+                  {loadingMore
+                    ? locale === 'zh'
+                      ? '加载中…'
+                      : 'Loading…'
+                    : locale === 'zh'
+                      ? '加载更多'
+                      : 'Load more'}
+                </button>
+              </div>
+            )}
         </>
       )}
 
