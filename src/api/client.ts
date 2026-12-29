@@ -138,16 +138,35 @@ export const apiClient = {
     return requestJson('/api/export');
   },
 
-  exportMarkdownDirectory(): Promise<MarkdownExportResult> {
-    if (isTauriRuntime()) return invoke<MarkdownExportResult>('export_markdown_directory');
+  saveTextExport(
+    defaultName: string,
+    extension: string,
+    content: string,
+    mime = 'text/plain;charset=utf-8',
+  ): Promise<string | null> {
+    if (isTauriRuntime()) {
+      return invoke<string | null>('save_text_export', { defaultName, extension, content });
+    }
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = defaultName;
+    a.click();
+    URL.revokeObjectURL(url);
+    return Promise.resolve(defaultName);
+  },
+
+  exportMarkdownDirectory(): Promise<MarkdownExportResult | null> {
+    if (isTauriRuntime()) return invoke<MarkdownExportResult | null>('export_markdown_directory');
     return requestJson<MarkdownExportResult>('/api/export/markdown', {
       method: 'POST',
     });
   },
 
-  exportDatabaseMarkdown(dbId: string): Promise<MarkdownExportResult> {
+  exportDatabaseMarkdown(dbId: string): Promise<MarkdownExportResult | null> {
     if (isTauriRuntime()) {
-      return invoke<MarkdownExportResult>('export_database_markdown', { dbId });
+      return invoke<MarkdownExportResult | null>('export_database_markdown', { dbId });
     }
     return requestJson<MarkdownExportResult>(
       `/api/databases/${encodeURIComponent(dbId)}/export/markdown`,

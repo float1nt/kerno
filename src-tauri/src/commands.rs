@@ -13,8 +13,8 @@ use crate::agent_runner::{
 use crate::assets::{gc_assets as run_gc_assets, get_workspace_info as query_workspace_info, save_asset};
 use crate::db::AppState;
 use crate::markdown_io::{
-    export_database_directory as run_export_db_md, export_markdown_directory as run_export_md,
-    import_markdown_files as run_import_md,
+    export_database_directory_to as run_export_db_md_to, export_markdown_directory as run_export_md,
+    import_markdown_files as run_import_md, resolve_user_downloads_dir,
 };
 use crate::models::{
     AgentApiKeyStatus, AgentProbeResult, AgentProviderInfo, AgentRunRecord, AgentRunRequest,
@@ -120,23 +120,83 @@ pub fn export_workspace_json(state: State<'_, AppState>) -> Result<Value, String
 }
 
 #[tauri::command]
-pub fn export_markdown_directory(
+pub async fn save_text_export(
+    window: tauri::Window,
     state: State<'_, AppState>,
-) -> Result<MarkdownExportResult, String> {
-    let conn = state.read_conn.lock().map_err(|e| e.to_string())?;
-    run_export_md(&conn, &state.assets_dir, &state.exports_dir).map_err(|e| e.to_string())
+    default_name: String,
+    extension: String,
+    content: String,
+) -> Result<Option<String>, String> {
+    let ext = extension.trim().trim_start_matches('.').to_string();
+    let default_dir = resolve_user_downloads_dir(&state.exports_dir);
+    let mut dialog = rfd::AsyncFileDialog::new()
+        .set_parent(&window)
+        .set_directory(&default_dir)
+        .set_file_name(&default_name);
+    if !ext.is_empty() {
+        let label = match ext.as_str() {
+            "md" | "markdown" => "Markdown",
+            "csv" => "CSV",
+            "json" => "JSON",
+            _ => "File",
+        };
+        dialog = dialog.add_filter(label, &[ext.as_str()]);
+    }
+    let Some(handle) = dialog.save_file().await else {
+        return Ok(None);
+    };
+    let path = handle.path().to_path_buf();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, content.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(Some(path.to_string_lossy().to_string()))
 }
 
 #[tauri::command]
-pub fn export_database_markdown(
+pub async fn export_markdown_directory(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+) -> Result<Option<MarkdownExportResult>, String> {
+    let default_dir = resolve_user_downloads_dir(&state.exports_dir);
+    let Some(folder) = rfd::AsyncFileDialog::new()
+        .set_parent(&window)
+        .set_directory(&default_dir)
+        .set_title("选择导出目录")
+        .pick_folder()
+        .await
+    else {
+        return Ok(None);
+    };
+    let target_dir = folder.path().to_path_buf();
+    let conn = state.read_conn.lock().map_err(|e| e.to_string())?;
+    let res = run_export_md(&conn, &state.assets_dir, &target_dir).map_err(|e| e.to_string())?;
+    reveal_directory_in_os(&res.export_dir);
+    Ok(Some(res))
+}
+
+#[tauri::command]
+pub async fn export_database_markdown(
+    window: tauri::Window,
     state: State<'_, AppState>,
     db_id: String,
-) -> Result<MarkdownExportResult, String> {
+) -> Result<Option<MarkdownExportResult>, String> {
+    let default_dir = resolve_user_downloads_dir(&state.exports_dir);
+    let Some(folder) = rfd::AsyncFileDialog::new()
+        .set_parent(&window)
+        .set_directory(&default_dir)
+        .set_title("选择导出目录")
+        .pick_folder()
+        .await
+    else {
+        return Ok(None);
+    };
+    let target_dir = folder.path().to_path_buf();
     let conn = state.read_conn.lock().map_err(|e| e.to_string())?;
-    let res = run_export_db_md(&conn, &db_id, &state.assets_dir, &state.exports_dir)
+    let res = run_export_db_md_to(&conn, &db_id, &state.assets_dir, &target_dir)
         .map_err(|e| e.to_string())?;
     reveal_directory_in_os(&res.export_dir);
-    Ok(res)
+    Ok(Some(res))
 }
 
 fn reveal_directory_in_os(dir: &str) {

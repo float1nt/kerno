@@ -234,7 +234,9 @@ export function SettingsModal() {
     try {
       await flushActiveEditor();
       const res = await apiClient.exportMarkdownDirectory();
-      showToast(t.toastMdExported(res.page_count, res.database_count, res.asset_count, res.export_dir));
+      if (res) {
+        showToast(t.toastMdExported(res.page_count, res.database_count, res.asset_count, res.export_dir));
+      }
     } catch (err) {
       showToast(t.toastExportFailed(err instanceof Error ? err.message : String(err)));
     } finally {
@@ -247,14 +249,15 @@ export function SettingsModal() {
     try {
       await flushActiveEditor();
       const payload = await apiClient.exportWorkspace();
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `kerno-backup-${new Date().toISOString().slice(0, 10)}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-      showToast(t.toastJsonExported);
+      const savedPath = await apiClient.saveTextExport(
+        `kerno-backup-${new Date().toISOString().slice(0, 10)}.json`,
+        'json',
+        JSON.stringify(payload, null, 2),
+        'application/json',
+      );
+      if (savedPath) {
+        showToast(`${t.toastJsonExported} → ${savedPath}`);
+      }
     } catch (err) {
       showToast(t.toastExportFailed(err instanceof Error ? err.message : String(err)));
     } finally {

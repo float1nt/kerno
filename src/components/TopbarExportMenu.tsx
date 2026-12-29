@@ -25,16 +25,6 @@ function sanitizeFileStem(raw: string, fallback: string): string {
   return cleaned || fallback;
 }
 
-function triggerTextDownload(content: string, filename: string, mime: string) {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
-}
-
 function formatDateYmd(ms: number): string {
   const d = new Date(ms);
   if (Number.isNaN(d.getTime())) return '';
@@ -124,8 +114,15 @@ export function TopbarExportMenu() {
     try {
       const { title, md } = await buildCurrentPageMarkdown();
       const stem = sanitizeFileStem(title, 'kerno-page');
-      triggerTextDownload(md, `${stem}.md`, 'text/markdown;charset=utf-8');
-      showToast(locale === 'zh' ? `已导出 ${stem}.md` : `Exported ${stem}.md`);
+      const savedPath = await apiClient.saveTextExport(
+        `${stem}.md`,
+        'md',
+        md,
+        'text/markdown;charset=utf-8',
+      );
+      if (savedPath) {
+        showToast(locale === 'zh' ? `已导出 → ${savedPath}` : `Exported → ${savedPath}`);
+      }
     } catch (err) {
       showToast(t.toastExportFailed(err instanceof Error ? err.message : String(err)));
     } finally {
@@ -158,11 +155,13 @@ export function TopbarExportMenu() {
     try {
       await flushActiveEditor();
       const res = await apiClient.exportDatabaseMarkdown(activeId);
-      showToast(
-        locale === 'zh'
-          ? `已导出 ${res.page_count} 篇文档与表格 → ${res.export_dir}`
-          : `Exported ${res.page_count} document(s) → ${res.export_dir}`,
-      );
+      if (res) {
+        showToast(
+          locale === 'zh'
+            ? `已导出 ${res.page_count} 篇文档与表格 → ${res.export_dir}`
+            : `Exported ${res.page_count} document(s) → ${res.export_dir}`,
+        );
+      }
     } catch (err) {
       showToast(t.toastExportFailed(err instanceof Error ? err.message : String(err)));
     } finally {
@@ -201,8 +200,15 @@ export function TopbarExportMenu() {
           '\uFEFF' +
           [headers, ...rowsData].map((r) => r.map(escCsv).join(',')).join('\n') +
           '\n';
-        triggerTextDownload(csv, `${stem}.csv`, 'text/csv;charset=utf-8');
-        showToast(locale === 'zh' ? `已导出 ${stem}.csv` : `Exported ${stem}.csv`);
+        const savedPath = await apiClient.saveTextExport(
+          `${stem}.csv`,
+          'csv',
+          csv,
+          'text/csv;charset=utf-8',
+        );
+        if (savedPath) {
+          showToast(locale === 'zh' ? `已导出 → ${savedPath}` : `Exported → ${savedPath}`);
+        }
       } else {
         const escMd = (v: string) => v.replace(/\|/g, '\\|').replace(/\n/g, ' ');
         const lines = [
@@ -213,8 +219,15 @@ export function TopbarExportMenu() {
           ...rowsData.map((r) => `| ${r.map(escMd).join(' | ')} |`),
           '',
         ];
-        triggerTextDownload(lines.join('\n'), `${stem}.md`, 'text/markdown;charset=utf-8');
-        showToast(locale === 'zh' ? `已导出 ${stem}.md` : `Exported ${stem}.md`);
+        const savedPath = await apiClient.saveTextExport(
+          `${stem}.md`,
+          'md',
+          lines.join('\n'),
+          'text/markdown;charset=utf-8',
+        );
+        if (savedPath) {
+          showToast(locale === 'zh' ? `已导出 → ${savedPath}` : `Exported → ${savedPath}`);
+        }
       }
     } catch (err) {
       showToast(t.toastExportFailed(err instanceof Error ? err.message : String(err)));

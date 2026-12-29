@@ -1008,7 +1008,7 @@ fn render_blocks_md<'a>(
     Ok(())
 }
 
-fn resolve_user_downloads_dir(fallback: &Path) -> PathBuf {
+pub fn resolve_user_downloads_dir(fallback: &Path) -> PathBuf {
     #[cfg(target_os = "windows")]
     let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
     #[cfg(not(target_os = "windows"))]
@@ -1021,17 +1021,6 @@ fn resolve_user_downloads_dir(fallback: &Path) -> PathBuf {
         }
     }
     fallback.to_path_buf()
-}
-
-/// 导出单个数据库及其内含的每一篇文档到用户下载目录（不可用时回退 exports_base_dir）
-pub fn export_database_directory(
-    conn: &Connection,
-    db_id: &str,
-    assets_dir: &Path,
-    exports_base_dir: &Path,
-) -> Result<MarkdownExportResult> {
-    let base_dir = resolve_user_downloads_dir(exports_base_dir);
-    export_database_directory_to(conn, db_id, assets_dir, &base_dir)
 }
 
 /// 导出单个数据库及其内含的每一篇文档到指定基准目录（含每行 .md 文档、附件、索引 .md 与 UTF-8 BOM .csv）
