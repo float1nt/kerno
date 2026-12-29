@@ -1,4 +1,4 @@
--- Private Notion (Local-First) SQLite Schema
+-- Kerno (Local-First) SQLite Schema
 -- 100% 对齐 ARCHITECTURE.md
 
 CREATE TABLE IF NOT EXISTS blocks (

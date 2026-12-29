@@ -106,8 +106,8 @@ function seedWelcomeWorkspace(mutation: MutationEngine) {
         page_id: welcomeId,
         type: 'page',
         rank: rWelcome,
-        content: { title: '欢迎使用 Private Notion', icon: '⚡' },
-        plain_text: '欢迎使用 Private Notion',
+        content: { title: '欢迎使用 Kerno', icon: 'icon:sparkles:amber' },
+        plain_text: '欢迎使用 Kerno',
         mentions: [],
       },
       {
