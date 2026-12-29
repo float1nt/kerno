@@ -104,7 +104,6 @@ export interface EditorActionHandle {
   redo: () => void;
   canUndo: boolean;
   canRedo: boolean;
-  replaceSelection?: (originalText: string, replacementMd: string) => boolean;
 }
 
 export interface PendingBlockAnchor {

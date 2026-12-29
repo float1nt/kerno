@@ -583,6 +583,19 @@ export function AgentDrawer() {
     const runSelectedText = retryFromRun ? retryFromRun.selectedText : selectedText || undefined;
     const runMode = retryFromRun ? retryFromRun.mode : aiMode;
     const runBoundCwd = runTargetId ? aiWorkingDirs[runTargetId] ?? boundCwd : boundCwd;
+    const resolveRetryContexts = () => {
+      if (!retryFromRun) {
+        return extraContexts.map((c) => ({ id: c.id, title: c.title, item_type: c.type }));
+      }
+      if (retryFromRun.extraContexts && retryFromRun.extraContexts.length > 0) {
+        return retryFromRun.extraContexts;
+      }
+      // 历史会话从 SQLite 重载后，兜底按 prompt 中的 @标题 匹配当前工作区节点恢复引用上下文
+      return navItems
+        .filter((n) => n.id !== runTargetId && n.title && text.includes(`@${n.title}`))
+        .map((n) => ({ id: n.id, title: n.title, item_type: n.type }));
+    };
+    const runExtraContexts = resolveRetryContexts();
 
     const now = Date.now();
     const curState = sessionStateRef.current;
@@ -615,6 +628,7 @@ export function AgentDrawer() {
       targetType: runTargetType,
       targetTitle: runTargetTitle,
       selectedText: runSelectedText,
+      extraContexts: runExtraContexts.length > 0 ? runExtraContexts : undefined,
       status: 'running',
       text: '',
       tools: [],
@@ -644,10 +658,6 @@ export function AgentDrawer() {
       createdThread = reg.thread;
       return reg.state;
     });
-
-    const runExtraContexts = retryFromRun
-      ? []
-      : extraContexts.map((c) => ({ id: c.id, title: c.title, item_type: c.type }));
 
     if (!retryFromRun) {
       setPrompt('');
@@ -742,34 +752,6 @@ export function AgentDrawer() {
     } finally {
       setUndoingRunId(null);
     }
-  };
-
-  const handleReplaceSelection = async (ownerThreadId: string, run: AgentRunCard) => {
-    if (!run.selectedText?.trim() || !run.text.trim() || run.inserted) return;
-    const editorActions = useWorkspaceStore.getState().editorActions;
-    const replaced = editorActions?.replaceSelection?.(run.selectedText, run.text.trim()) ?? false;
-    if (!replaced) {
-      showToast(
-        locale === 'zh'
-          ? '未在当前页面定位到原选区文本，可改用「追加到当前页」或复制'
-          : 'Original selection not found on current page; try Append or Copy',
-      );
-      return;
-    }
-    let updatedThread: AgentThreadRuntime | null = null;
-    commitSessionState((prev) => {
-      const patched = patchRunInThread(prev, ownerThreadId, run.id, (r) => ({
-        ...r,
-        inserted: true,
-        updatedAt: Date.now(),
-      }));
-      updatedThread = patched.thread;
-      return patched.state;
-    });
-    if (updatedThread) {
-      void persistThreadRuntime(updatedThread);
-    }
-    showToast(locale === 'zh' ? '已替换原选区（支持 ⌘Z 撤销）' : 'Replaced original selection');
   };
 
   const handleInsertDraft = async (ownerThreadId: string, run: AgentRunCard) => {
@@ -1023,7 +1005,6 @@ export function AgentDrawer() {
                     key={run.id}
                     locale={locale}
                     run={run}
-                    activeId={activeId}
                     activeType={activeType}
                     toolsOpen={Boolean(expandedTools[run.id])}
                     copied={copiedRunId === run.id}
@@ -1036,7 +1017,6 @@ export function AgentDrawer() {
                     onCopy={() => void handleCopyReply(run)}
                     onRetry={() => void handleRun(run.prompt, run)}
                     onInsertDraft={() => void handleInsertDraft(ownerTid, run)}
-                    onReplaceSelection={() => void handleReplaceSelection(ownerTid, run)}
                     onUndoRun={() => void handleUndoRun(ownerTid, run)}
                     onSelectAffectedItem={(id, itemType) => void selectItem(id, itemType)}
                   />

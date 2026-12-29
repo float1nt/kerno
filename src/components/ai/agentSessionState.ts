@@ -1,4 +1,5 @@
 import type {
+  AgentContextRef,
   AgentMode,
   AgentRunChanges,
   AgentRunRecord,
@@ -18,6 +19,7 @@ export interface AgentRunCard {
   targetType: 'page' | 'database';
   targetTitle: string;
   selectedText?: string;
+  extraContexts?: AgentContextRef[];
   status: 'running' | 'done' | 'cancelled' | 'error';
   text: string;
   tools: string[];

@@ -585,10 +585,19 @@
 
 /* 表格行悬停动作组 + 批量编辑属性弹层 */
 .row-hover-actions {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
   display: inline-flex;
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+}
+
+.row-hover-actions .open-row-btn {
+  position: static;
+  transform: none;
 }
 
 .db-batch-edit-anchor {

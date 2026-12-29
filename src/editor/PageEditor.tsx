@@ -157,7 +157,7 @@ function InnerBlockNoteEditor({
   const pageScrollRef = useRef<HTMLDivElement | null>(null);
   const editorSurfaceRef = useRef<HTMLDivElement | null>(null);
   const isComposingRef = useRef(false);
-  const lastSelectionRef = useRef<{ from: number; to: number; text: string } | null>(null);
+  const highlightCleanupRef = useRef<(() => void) | null>(null);
   const [codeLangPicker, setCodeLangPicker] = useState<{
     blockId: string;
     language: string;
@@ -222,28 +222,44 @@ function InnerBlockNoteEditor({
         const hasNonEmptySelection = Boolean(selection && !selection.empty);
         if (hasNonEmptySelection && view) {
           const selBlocks = editor.getSelection()?.blocks ?? [];
-          if (selBlocks.length > 1) {
+          const coversFullSelectionBlocks =
+            selBlocks.length > 0 &&
+            selection!.$from.parentOffset === 0 &&
+            selection!.$to.parentOffset === selection!.$to.parent.content.size;
+
+          if (coversFullSelectionBlocks) {
             editor.replaceBlocks(selBlocks, parsed as never);
           } else {
-            const currentBlock = editor.getTextCursorPosition().block;
-            const fullBlockSelected =
-              selection!.from <= selection!.$from.start() &&
-              selection!.to >= selection!.$to.end() &&
-              selection!.$from.sameParent(selection!.$to);
-            if (fullBlockSelected) {
-              editor.replaceBlocks([currentBlock], parsed as never);
+            // 仅删除真正选中的字符范围，严格保留跨段/段内首尾未选中的文字
+            view.dispatch(view.state.tr.deleteSelection());
+            const afterState = view.state;
+            const $pos = afterState.selection.$from;
+            const offset = $pos.parentOffset;
+            const totalSize = $pos.parent.content.size;
+            const afterBlock = editor.getTextCursorPosition().block;
+
+            if (totalSize === 0) {
+              editor.replaceBlocks([afterBlock], parsed as never);
+            } else if (offset === 0) {
+              editor.insertBlocks(parsed as never, afterBlock, 'before');
+            } else if (offset >= totalSize) {
+              editor.insertBlocks(parsed as never, afterBlock, 'after');
             } else {
-              view.dispatch(view.state.tr.deleteSelection());
-              const afterBlock = editor.getTextCursorPosition().block;
-              const isEmptyAfterDelete =
-                afterBlock.type === 'paragraph' &&
-                Array.isArray(afterBlock.content) &&
-                afterBlock.content.length === 0;
-              if (isEmptyAfterDelete) {
-                editor.replaceBlocks([afterBlock], parsed as never);
-              } else {
-                editor.insertBlocks(parsed as never, afterBlock, 'after');
-              }
+              // 光标前后均有未选中文本：切出后缀到独立段落，使粘贴块准确落在「保留开头」与「保留结尾」之间
+              const suffixText = $pos.parent.textBetween(offset, totalSize, '\0', '\0');
+              view.dispatch(afterState.tr.delete(afterState.selection.from, $pos.end()));
+              const blocksToInsert = suffixText
+                ? [
+                    ...parsed,
+                    {
+                      type: 'paragraph',
+                      props: {},
+                      content: [{ type: 'text', text: suffixText, styles: {} }],
+                      children: [],
+                    },
+                  ]
+                : parsed;
+              editor.insertBlocks(blocksToInsert as never, afterBlock, 'after');
             }
           }
         } else {
@@ -549,29 +565,40 @@ function InnerBlockNoteEditor({
     };
   }, [page.id]);
 
-  // 全局搜索 / 反向链接精准定位：滚动至目标块并触发 1.6s 柔和淡出高亮
+  // 组件卸载时兜底清理可能仍在计时的跳转高亮，避免在 pendingBlockAnchor 清空时被提前清掉
+  useEffect(() => {
+    return () => {
+      highlightCleanupRef.current?.();
+      highlightCleanupRef.current = null;
+    };
+  }, []);
+
+  // 全局搜索 / 反向链接精准定位：滚动至目标块并触发 1.65s 柔和淡出高亮
   useEffect(() => {
     if (!pendingBlockAnchor || pendingBlockAnchor.pageId !== page.id) return;
     const { blockId, nonce } = pendingBlockAnchor;
     let cancelled = false;
     let attempts = 0;
-    let highlightTimer: number | null = null;
-    let highlightedEl: HTMLElement | null = null;
 
     const tryLocate = () => {
       if (cancelled) return;
       const surface = editorSurfaceRef.current;
       const target = surface?.querySelector(`[data-id="${CSS.escape(blockId)}"]`) as HTMLElement | null;
       if (target) {
+        highlightCleanupRef.current?.();
         target.scrollIntoView({ behavior: 'smooth', block: 'center' });
         target.classList.remove('kerno-block-jump-highlight');
         void target.offsetWidth;
         target.classList.add('kerno-block-jump-highlight');
-        highlightedEl = target;
-        clearPendingBlockAnchor(nonce);
-        highlightTimer = window.setTimeout(() => {
+        const timer = window.setTimeout(() => {
           target.classList.remove('kerno-block-jump-highlight');
+          highlightCleanupRef.current = null;
         }, 1700);
+        highlightCleanupRef.current = () => {
+          window.clearTimeout(timer);
+          target.classList.remove('kerno-block-jump-highlight');
+        };
+        clearPendingBlockAnchor(nonce);
         return;
       }
       if (attempts < 12) {
@@ -585,8 +612,6 @@ function InnerBlockNoteEditor({
     window.requestAnimationFrame(tryLocate);
     return () => {
       cancelled = true;
-      if (highlightTimer !== null) window.clearTimeout(highlightTimer);
-      highlightedEl?.classList.remove('kerno-block-jump-highlight');
     };
   }, [pendingBlockAnchor, page.id, clearPendingBlockAnchor]);
 
@@ -629,92 +654,12 @@ function InnerBlockNoteEditor({
       controllerRef.current?.markDirty();
     };
 
-    const doReplaceSelection = (originalText: string, replacementMd: string): boolean => {
-      const targetTrimmed = originalText.trim();
-      const repl = replacementMd.trim();
-      if (!targetTrimmed || !repl) return false;
-      const view = editor.prosemirrorView;
-      if (!view) return false;
-
-      // 优先尝试最近记住的精确选区范围（保证同行/同段改写零偏移）
-      const remembered = lastSelectionRef.current;
-      const isSimpleSingleLine = !repl.includes('\n') && !looksLikeRichMarkdown(repl);
-      if (remembered && remembered.to <= view.state.doc.content.size) {
-        const curSlice = view.state.doc.textBetween(remembered.from, remembered.to, '\n', '\n').trim();
-        if (curSlice === targetTrimmed) {
-          if (isSimpleSingleLine) {
-            const tr = view.state.tr.insertText(repl, remembered.from, remembered.to);
-            view.dispatch(tr);
-            controllerRef.current?.markDirty();
-            void controllerRef.current?.flush();
-            return true;
-          }
-          const parsed = parseMarkdownToEditorBlocks(repl);
-          if (parsed.length > 0) {
-            const tr = view.state.tr.delete(remembered.from, remembered.to);
-            view.dispatch(tr);
-            const curBlock = editor.getTextCursorPosition().block;
-            const isEmpty =
-              curBlock.type === 'paragraph' &&
-              Array.isArray(curBlock.content) &&
-              curBlock.content.length === 0;
-            if (isEmpty) {
-              editor.replaceBlocks([curBlock], parsed as never);
-            } else {
-              editor.insertBlocks(parsed as never, curBlock, 'after');
-            }
-            controllerRef.current?.markDirty();
-            void controllerRef.current?.flush();
-            return true;
-          }
-        }
-      }
-
-      // 兜底：在当前页面所有文本块中按原选区内容定位替换
-      const findMatchingBlock = (blocks: EditorBlockLike[]): EditorBlockLike | null => {
-        for (const b of blocks) {
-          const text = Array.isArray(b.content)
-            ? b.content
-                .map((c: unknown) =>
-                  c && typeof c === 'object' && 'text' in c ? String((c as { text: string }).text) : '',
-                )
-                .join('')
-            : '';
-          if (text.includes(targetTrimmed)) return b;
-          if (b.children?.length) {
-            const nested = findMatchingBlock(b.children);
-            if (nested) return nested;
-          }
-        }
-        return null;
-      };
-      const matched = findMatchingBlock(editor.document as unknown as EditorBlockLike[]);
-      if (!matched) return false;
-      const parsed = parseMarkdownToEditorBlocks(repl);
-      if (parsed.length > 0) {
-        editor.replaceBlocks([matched as never], parsed as never);
-        controllerRef.current?.markDirty();
-        void controllerRef.current?.flush();
-        return true;
-      }
-      return false;
-    };
-
     const syncActions = () => {
-      const view = editor.prosemirrorView;
-      if (view && !view.state.selection.empty) {
-        const { from, to } = view.state.selection;
-        const text = view.state.doc.textBetween(from, to, '\n', '\n').trim();
-        if (text) {
-          lastSelectionRef.current = { from, to, text };
-        }
-      }
       registerEditorActions({
         undo: doUndo,
         redo: doRedo,
         canUndo: Boolean(tiptap.can().undo()),
         canRedo: Boolean(tiptap.can().redo()),
-        replaceSelection: doReplaceSelection,
       });
     };
 
