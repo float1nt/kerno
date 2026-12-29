@@ -363,6 +363,7 @@
   flex-shrink: 0;
 }
 .workspace-pane-body {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -551,20 +552,57 @@
   letter-spacing: -0.02em;
 }
 
-/* CSS Custom Highlight API — zero DOM mutation for ProseMirror/BlockNote */
-::highlight(kerno-find-match) {
-  background-color: rgba(250, 204, 21, 0.34);
-  color: inherit;
+/* Geometry-synced Find Highlights — zero stale WebKit CSS.highlights ghosts & zero DOM mutation */
+.find-highlights-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  z-index: 4;
+  overflow: visible;
 }
-::highlight(kerno-find-active) {
-  background-color: rgba(249, 115, 22, 0.65);
-  color: #ffffff;
+.find-hl-rect {
+  position: absolute;
+  border-radius: 3px;
+  background: rgba(250, 204, 21, 0.34);
+  pointer-events: none;
 }
-[data-theme='dark'] ::highlight(kerno-find-match) {
-  background-color: rgba(250, 204, 21, 0.28);
+.find-hl-rect.is-active {
+  background: rgba(249, 115, 22, 0.42);
+  box-shadow: 0 0 0 1.5px rgba(234, 88, 12, 0.85);
+  z-index: 2;
 }
-[data-theme='dark'] ::highlight(kerno-find-active) {
-  background-color: rgba(249, 115, 22, 0.78);
-  color: #ffffff;
+[data-theme='dark'] .find-hl-rect {
+  background: rgba(250, 204, 21, 0.24);
+}
+[data-theme='dark'] .find-hl-rect.is-active {
+  background: rgba(249, 115, 22, 0.44);
+  box-shadow: 0 0 0 1.5px rgba(251, 146, 60, 0.92);
+}
+
+/* Chrome / VS Code style scrollbar match tick marks */
+.find-scrollbar-ticks {
+  position: absolute;
+  top: 6px;
+  right: 2px;
+  bottom: 6px;
+  width: 7px;
+  pointer-events: none;
+  z-index: 55;
+}
+.find-tick {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: rgba(250, 204, 21, 0.72);
+}
+.find-tick.is-active {
+  height: 3px;
+  background: #f97316;
+  z-index: 2;
 }
 

@@ -224,6 +224,7 @@ export function App() {
           e.preventDefault();
           const sel = window.getSelection()?.toString().trim() ?? '';
           setFindInPageOpen(true, sel.length > 0 && sel.length <= 64 ? sel : undefined);
+          window.dispatchEvent(new CustomEvent('kerno:find-focus'));
         } else if (e.shiftKey && e.key === '\\') {
           e.preventDefault();
           void toggleSplitView();
