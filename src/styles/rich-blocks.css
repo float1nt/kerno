@@ -553,24 +553,30 @@
 }
 
 
-/* 搜索 / 反向链接精准跳转块高亮 */
+/* 搜索 / 反向链接精准跳转块高亮（独立覆盖层，免疫 ProseMirror DOM 重绘） */
 @keyframes kernoBlockJumpPulse {
   0% {
-    background-color: rgba(35, 131, 226, 0.24);
-    box-shadow: 0 0 0 4px rgba(35, 131, 226, 0.14);
+    opacity: 1;
+    background-color: rgba(35, 131, 226, 0.22);
+    box-shadow: 0 0 0 2px rgba(35, 131, 226, 0.28);
   }
-  55% {
-    background-color: rgba(35, 131, 226, 0.15);
-    box-shadow: 0 0 0 2px rgba(35, 131, 226, 0.08);
+  65% {
+    opacity: 0.9;
+    background-color: rgba(35, 131, 226, 0.14);
+    box-shadow: 0 0 0 1px rgba(35, 131, 226, 0.18);
   }
   100% {
-    background-color: transparent;
-    box-shadow: none;
+    opacity: 0;
+    background-color: rgba(35, 131, 226, 0);
+    box-shadow: 0 0 0 0 rgba(35, 131, 226, 0);
   }
 }
 
-.kerno-block-jump-highlight {
-  border-radius: 6px;
+.kerno-block-jump-overlay {
+  position: absolute;
+  pointer-events: none;
+  z-index: 6;
+  border-radius: 7px;
   animation: kernoBlockJumpPulse 1.65s ease-out forwards;
 }
 

@@ -109,6 +109,60 @@ export function clearPageScrollMemory(): void {
   pageScrollMemory.clear();
 }
 
+interface PmLikeMark {
+  type: { name: string };
+  attrs?: Record<string, unknown>;
+}
+interface PmLikeNode {
+  isText?: boolean;
+  text?: string;
+  marks?: PmLikeMark[];
+  type: { name: string };
+  attrs?: Record<string, unknown>;
+  content?: { forEach: (fn: (child: PmLikeNode) => void) => void };
+}
+
+/** 将 ProseMirror 切片节点还原为 BlockNote 富文本内联数组，保留超链接、加粗/斜体/代码、双链与行内公式 */
+function pmNodeContentToBlockNoteInline(node: PmLikeNode): unknown[] {
+  const out: unknown[] = [];
+  if (!node.content) return out;
+  node.content.forEach((child) => {
+    if (child.isText && typeof child.text === 'string') {
+      const styles: Record<string, boolean> = {};
+      let linkHref: string | null = null;
+      for (const m of child.marks ?? []) {
+        const name = m.type.name;
+        if (name === 'bold') styles.bold = true;
+        else if (name === 'italic') styles.italic = true;
+        else if (name === 'strike') styles.strike = true;
+        else if (name === 'code') styles.code = true;
+        else if (name === 'underline') styles.underline = true;
+        else if (name === 'link' && typeof m.attrs?.href === 'string') {
+          linkHref = m.attrs.href;
+        }
+      }
+      const textItem = { type: 'text', text: child.text, styles };
+      if (linkHref !== null) {
+        const prev = out[out.length - 1] as
+          | { type?: string; href?: string; content?: unknown[] }
+          | undefined;
+        if (prev && prev.type === 'link' && prev.href === linkHref && Array.isArray(prev.content)) {
+          prev.content.push(textItem);
+        } else {
+          out.push({ type: 'link', href: linkHref, content: [textItem] });
+        }
+      } else {
+        out.push(textItem);
+      }
+    } else if (child.type.name === 'pageMention') {
+      out.push({ type: 'pageMention', props: { ...(child.attrs ?? {}) } });
+    } else if (child.type.name === 'inlineMath') {
+      out.push({ type: 'inlineMath', props: { ...(child.attrs ?? {}) } });
+    }
+  });
+  return out;
+}
+
 interface InnerEditorProps {
   page: BlockRow;
   initialBlocks: EditorBlockLike[];
@@ -158,6 +212,13 @@ function InnerBlockNoteEditor({
   const editorSurfaceRef = useRef<HTMLDivElement | null>(null);
   const isComposingRef = useRef(false);
   const highlightCleanupRef = useRef<(() => void) | null>(null);
+  const [jumpHighlightRect, setJumpHighlightRect] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    height: number;
+    key: number;
+  } | null>(null);
   const [codeLangPicker, setCodeLangPicker] = useState<{
     blockId: string;
     language: string;
@@ -245,20 +306,24 @@ function InnerBlockNoteEditor({
             } else if (offset >= totalSize) {
               editor.insertBlocks(parsed as never, afterBlock, 'after');
             } else {
-              // 光标前后均有未选中文本：切出后缀到独立段落，使粘贴块准确落在「保留开头」与「保留结尾」之间
-              const suffixText = $pos.parent.textBetween(offset, totalSize, '\0', '\0');
+              // 光标前后均有未选中文本：将后缀切片还原为完整富文本（保留超链接/样式/双链），准确落在粘贴块之后
+              const suffixNode = ($pos.parent as unknown as { cut: (from: number) => PmLikeNode }).cut(
+                offset,
+              );
+              const suffixInline = pmNodeContentToBlockNoteInline(suffixNode);
               view.dispatch(afterState.tr.delete(afterState.selection.from, $pos.end()));
-              const blocksToInsert = suffixText
-                ? [
-                    ...parsed,
-                    {
-                      type: 'paragraph',
-                      props: {},
-                      content: [{ type: 'text', text: suffixText, styles: {} }],
-                      children: [],
-                    },
-                  ]
-                : parsed;
+              const blocksToInsert =
+                suffixInline.length > 0
+                  ? [
+                      ...parsed,
+                      {
+                        type: 'paragraph',
+                        props: {},
+                        content: suffixInline,
+                        children: [],
+                      },
+                    ]
+                  : parsed;
               editor.insertBlocks(blocksToInsert as never, afterBlock, 'after');
             }
           }
@@ -573,7 +638,7 @@ function InnerBlockNoteEditor({
     };
   }, []);
 
-  // 全局搜索 / 反向链接精准定位：滚动至目标块并触发 1.65s 柔和淡出高亮
+  // 全局搜索 / 反向链接精准定位：滚动至目标块并在编辑器外层 .page-scroll 渲染独立高亮覆盖层（完全免疫 ProseMirror DOM 重绘）
   useEffect(() => {
     if (!pendingBlockAnchor || pendingBlockAnchor.pageId !== page.id) return;
     const { blockId, nonce } = pendingBlockAnchor;
@@ -583,20 +648,28 @@ function InnerBlockNoteEditor({
     const tryLocate = () => {
       if (cancelled) return;
       const surface = editorSurfaceRef.current;
+      const scrollEl = pageScrollRef.current;
       const target = surface?.querySelector(`[data-id="${CSS.escape(blockId)}"]`) as HTMLElement | null;
-      if (target) {
+      if (target && scrollEl) {
         highlightCleanupRef.current?.();
+        const rect = target.getBoundingClientRect();
+        const scrollRect = scrollEl.getBoundingClientRect();
+        const top = rect.top - scrollRect.top + scrollEl.scrollTop;
+        const left = rect.left - scrollRect.left + scrollEl.scrollLeft;
         target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        target.classList.remove('kerno-block-jump-highlight');
-        void target.offsetWidth;
-        target.classList.add('kerno-block-jump-highlight');
+        setJumpHighlightRect({
+          top: Math.max(0, top - 3),
+          left: Math.max(0, left - 6),
+          width: rect.width + 12,
+          height: rect.height + 6,
+          key: nonce,
+        });
         const timer = window.setTimeout(() => {
-          target.classList.remove('kerno-block-jump-highlight');
+          setJumpHighlightRect((cur) => (cur?.key === nonce ? null : cur));
           highlightCleanupRef.current = null;
         }, 1700);
         highlightCleanupRef.current = () => {
           window.clearTimeout(timer);
-          target.classList.remove('kerno-block-jump-highlight');
         };
         clearPendingBlockAnchor(nonce);
         return;
@@ -1334,6 +1407,19 @@ function InnerBlockNoteEditor({
   return (
     <div className="page-layout-with-toc">
       <div ref={pageScrollRef} className="page-scroll">
+        {jumpHighlightRect && (
+          <div
+            key={jumpHighlightRect.key}
+            className="kerno-block-jump-overlay"
+            aria-hidden="true"
+            style={{
+              top: jumpHighlightRect.top,
+              left: jumpHighlightRect.left,
+              width: jumpHighlightRect.width,
+              height: jumpHighlightRect.height,
+            }}
+          />
+        )}
         <div className={`page-container ${fullWidth ? 'full-width' : ''}`}>
         {parentDb && (
           <div className="parent-db-banner">
