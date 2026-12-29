@@ -3,10 +3,9 @@ import {
   Activity,
   Check,
   Copy,
-  Download,
   Eye,
   EyeOff,
-  FolderOutput,
+  FolderUp,
   HardDrive,
   KeyRound,
   Loader2,
@@ -20,6 +19,7 @@ import {
   Sun,
   Terminal,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import type {
@@ -911,7 +911,7 @@ export function SettingsModal() {
                         disabled={exporting}
                         onClick={() => void handleExportMarkdownDir()}
                       >
-                        <FolderOutput size={ICON_SIZE.sm} />
+                        <FolderUp size={ICON_SIZE.sm} />
                         {locale === 'zh' ? '导出' : 'Export'}
                       </button>
                     </div>
@@ -923,8 +923,8 @@ export function SettingsModal() {
                         disabled={exporting}
                         onClick={() => void handleExportJson()}
                       >
-                        <Download size={ICON_SIZE.sm} />
-                        {locale === 'zh' ? '下载' : 'Download'}
+                        <Upload size={ICON_SIZE.sm} />
+                        {locale === 'zh' ? '导出' : 'Export'}
                       </button>
                     </div>
                   </div>

@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Copy,
-  Download,
-  FileDown,
   FileSpreadsheet,
-  FolderOutput,
+  FileUp,
+  FolderUp,
   Loader2,
   Printer,
+  Upload,
 } from 'lucide-react';
 import type { HydratedRow, PropertyDef, SelectOption } from '../../shared/types';
 import { apiClient } from '../api/client';
@@ -246,7 +246,7 @@ export function TopbarExportMenu() {
         aria-label={locale === 'zh' ? '导出' : 'Export'}
         onClick={() => setOpen((v) => !v)}
       >
-        {busy ? <Loader2 size={ICON_SIZE.md} className="spin" /> : <Download size={ICON_SIZE.md} />}
+        {busy ? <Loader2 size={ICON_SIZE.md} className="spin" /> : <Upload size={ICON_SIZE.md} />}
       </button>
 
       {open && (
@@ -259,7 +259,7 @@ export function TopbarExportMenu() {
                 role="menuitem"
                 onClick={() => void handleExportPageMarkdown()}
               >
-                <FileDown size={14} />
+                <FileUp size={14} />
                 <span>{locale === 'zh' ? '导出 Markdown' : 'Export Markdown'}</span>
               </button>
               <button
@@ -290,7 +290,7 @@ export function TopbarExportMenu() {
                 role="menuitem"
                 onClick={() => void handleExportDatabaseDocs()}
               >
-                <FolderOutput size={14} />
+                <FolderUp size={14} />
                 <span>{locale === 'zh' ? '导出全部文档' : 'Export all documents'}</span>
               </button>
               <div className="page-export-sep" />
@@ -309,7 +309,7 @@ export function TopbarExportMenu() {
                 role="menuitem"
                 onClick={() => void handleExportDatabaseTable('md')}
               >
-                <FileDown size={14} />
+                <FileUp size={14} />
                 <span>{locale === 'zh' ? '导出表格 Markdown' : 'Export table Markdown'}</span>
               </button>
             </>

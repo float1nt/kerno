@@ -5,9 +5,10 @@ import {
   ChevronRight,
   Columns2,
   Database,
+  Download,
+  FileDown,
   FilePlus,
-  FileUp,
-  FolderUp,
+  FolderDown,
   MoreHorizontal,
   Plus,
   RotateCcw,
@@ -15,7 +16,6 @@ import {
   Settings,
   Star,
   Trash2,
-  Upload,
   X,
 } from 'lucide-react';
 import type { MarkdownImportAsset, MarkdownImportFile, NavItem } from '../../shared/types';
@@ -618,7 +618,7 @@ export function Sidebar() {
             setImportMenuOpen((v) => !v);
           }}
         >
-          <Upload size={13} /> {busyAction ? t.processing : t.importBtn}
+          <Download size={13} /> {busyAction ? t.processing : t.importBtn}
         </button>
 
         {importMenuOpen && (
@@ -632,7 +632,7 @@ export function Sidebar() {
                 mdDirInputRef.current?.click();
               }}
             >
-              <FolderUp size={14} />
+              <FolderDown size={14} />
               <span>{t.importFolderTitle}</span>
             </button>
             <button
@@ -644,7 +644,7 @@ export function Sidebar() {
                 mdFileInputRef.current?.click();
               }}
             >
-              <FileUp size={14} />
+              <FileDown size={14} />
               <span>{t.importFilesTitle}</span>
             </button>
           </div>
