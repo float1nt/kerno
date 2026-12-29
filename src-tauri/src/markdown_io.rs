@@ -780,12 +780,19 @@ fn render_table_md(
     copy_asset: &mut dyn FnMut(&str, &Path) -> Result<String>,
     lines: &mut Vec<String>,
 ) -> Result<()> {
-    let Some(rows) = blk
+    let rows = blk
         .content
-        .get("tableContent")
+        .get("inlineContent")
+        .filter(|ic| ic.get("type").and_then(|t| t.as_str()) == Some("tableContent"))
         .and_then(|tc| tc.get("rows"))
         .and_then(|v| v.as_array())
-    else {
+        .or_else(|| {
+            blk.content
+                .get("tableContent")
+                .and_then(|tc| tc.get("rows"))
+                .and_then(|v| v.as_array())
+        });
+    let Some(rows) = rows else {
         return Ok(());
     };
     if rows.is_empty() {
@@ -2251,6 +2258,56 @@ pub fn render_page_to_markdown(conn: &Connection, bundle: &PageBundle) -> Result
                     }
                     continue;
                 }
+                "table" => {
+                    let rows = blk
+                        .content
+                        .get("inlineContent")
+                        .filter(|ic| ic.get("type").and_then(|t| t.as_str()) == Some("tableContent"))
+                        .and_then(|tc| tc.get("rows"))
+                        .and_then(|v| v.as_array())
+                        .or_else(|| {
+                            blk.content
+                                .get("tableContent")
+                                .and_then(|tc| tc.get("rows"))
+                                .and_then(|v| v.as_array())
+                        });
+                    if let Some(rows) = rows {
+                        let esc_cell = |s: String| s.replace('|', "\\|").replace('\n', " ");
+                        let mut rendered_rows: Vec<Vec<String>> = Vec::with_capacity(rows.len());
+                        for row in rows {
+                            let cells = row
+                                .get("cells")
+                                .and_then(|v| v.as_array())
+                                .cloned()
+                                .unwrap_or_default();
+                            let mut out_cells = Vec::with_capacity(cells.len());
+                            for cell in &cells {
+                                let text = if cell.is_array() {
+                                    render_inline_pure(cell, title_map)
+                                } else if let Some(ic) = cell.get("content") {
+                                    render_inline_pure(ic, title_map)
+                                } else {
+                                    String::new()
+                                };
+                                out_cells.push(esc_cell(text));
+                            }
+                            rendered_rows.push(out_cells);
+                        }
+                        let col_count = rendered_rows.iter().map(|r| r.len()).max().unwrap_or(0);
+                        if col_count > 0 {
+                            for (r_idx, r) in rendered_rows.iter().enumerate() {
+                                let mut padded = r.clone();
+                                padded.resize(col_count, String::new());
+                                lines.push(format!("| {} |", padded.join(" | ")));
+                                if r_idx == 0 {
+                                    lines.push(format!("| {} |", vec!["---"; col_count].join(" | ")));
+                                }
+                            }
+                            lines.push(String::new());
+                        }
+                    }
+                    continue;
+                }
                 _ => {}
             }
 
@@ -2452,7 +2509,7 @@ pub fn parse_markdown_to_block_ops(
     struct BuiltBlock {
         block_type: String,
         props: Value,
-        inline: Vec<Value>,
+        inline: Value,
         plain: String,
         mentions: Vec<String>,
     }
@@ -2472,6 +2529,12 @@ pub fn parse_markdown_to_block_ops(
     let mut in_code_block = false;
     let mut in_image: Option<(String, String)> = None;
     let mut in_link: Option<(String, String)> = None;
+    let mut table_rows: Option<Vec<Vec<Vec<Value>>>> = None;
+    let mut cur_table_row: Option<Vec<Vec<Value>>> = None;
+    let mut in_table_cell = false;
+    let mut table_plain_rows: Vec<String> = Vec::new();
+    let mut cur_table_plain_cells: Vec<String> = Vec::new();
+    let mut table_mentions: HashSet<String> = HashSet::new();
 
     let make_styles = |b: bool, i: bool, s: bool| -> Value {
         let mut m = serde_json::Map::new();
@@ -2497,7 +2560,7 @@ pub fn parse_markdown_to_block_ops(
             built.push(BuiltBlock {
                 block_type: bt,
                 props: std::mem::replace(cur_props, json!({})),
-                inline: std::mem::take(cur_inline),
+                inline: Value::Array(std::mem::take(cur_inline)),
                 plain: std::mem::take(cur_plain),
                 mentions: cur_mentions.drain().collect(),
             });
@@ -2506,6 +2569,85 @@ pub fn parse_markdown_to_block_ops(
 
     for event in parser {
         match event {
+            Event::Start(Tag::Table(_)) => {
+                let st = make_styles(bold, italic, strike);
+                flush_text(&mut text_buf, &st, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+                finish_cur(&mut built, &mut cur_type, &mut cur_props, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+                table_rows = Some(Vec::new());
+                table_plain_rows.clear();
+                table_mentions.clear();
+            }
+            Event::End(TagEnd::Table) => {
+                if let Some(rows) = table_rows.take() {
+                    let col_count = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+                    if !rows.is_empty() && col_count > 0 {
+                        let normalized_rows: Vec<Value> = rows
+                            .into_iter()
+                            .map(|mut r| {
+                                while r.len() < col_count {
+                                    r.push(vec![]);
+                                }
+                                json!({ "cells": r })
+                            })
+                            .collect();
+                        built.push(BuiltBlock {
+                            block_type: "table".to_string(),
+                            props: json!({}),
+                            inline: json!({
+                                "type": "tableContent",
+                                "rows": normalized_rows,
+                            }),
+                            plain: table_plain_rows.join("\n"),
+                            mentions: table_mentions.drain().collect(),
+                        });
+                    }
+                }
+                table_plain_rows.clear();
+                cur_table_row = None;
+                cur_table_plain_cells.clear();
+                in_table_cell = false;
+            }
+            Event::Start(Tag::TableHead) | Event::Start(Tag::TableRow) => {
+                if table_rows.is_some() {
+                    cur_table_row = Some(Vec::new());
+                    cur_table_plain_cells.clear();
+                }
+            }
+            Event::End(TagEnd::TableHead) | Event::End(TagEnd::TableRow) => {
+                if let (Some(ref mut all_rows), Some(row)) = (&mut table_rows, cur_table_row.take())
+                {
+                    if !row.is_empty() {
+                        all_rows.push(row);
+                        table_plain_rows.push(cur_table_plain_cells.join(" | "));
+                    }
+                }
+                cur_table_plain_cells.clear();
+            }
+            Event::Start(Tag::TableCell) => {
+                if table_rows.is_some() {
+                    in_table_cell = true;
+                    cur_inline.clear();
+                    cur_plain.clear();
+                    cur_mentions.clear();
+                    text_buf.clear();
+                }
+            }
+            Event::End(TagEnd::TableCell) => {
+                if in_table_cell {
+                    let st = make_styles(bold, italic, strike);
+                    flush_text(&mut text_buf, &st, &mut cur_inline, &mut cur_plain, &mut cur_mentions);
+                    let cell_inline = std::mem::take(&mut cur_inline);
+                    let cell_plain = std::mem::take(&mut cur_plain);
+                    for m in cur_mentions.drain() {
+                        table_mentions.insert(m);
+                    }
+                    if let Some(ref mut row) = cur_table_row {
+                        row.push(cell_inline);
+                        cur_table_plain_cells.push(cell_plain);
+                    }
+                    in_table_cell = false;
+                }
+            }
             Event::Start(Tag::Heading { level, .. }) => {
                 let lvl = match level {
                     HeadingLevel::H1 => 1,
@@ -2614,7 +2756,7 @@ pub fn parse_markdown_to_block_ops(
                     built.push(BuiltBlock {
                         block_type: "image".to_string(),
                         props: json!({ "url": url, "caption": caption }),
-                        inline: vec![],
+                        inline: json!([]),
                         plain: caption,
                         mentions: vec![],
                     });
@@ -2703,7 +2845,7 @@ pub fn parse_markdown_to_block_ops(
                     built.push(BuiltBlock {
                         block_type: "math".to_string(),
                         props: json!({ "latex": latex }),
-                        inline: vec![],
+                        inline: json!([]),
                         plain: latex.to_string(),
                         mentions: vec![],
                     });

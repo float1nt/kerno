@@ -165,15 +165,15 @@ function compileRule(
   if (ptype === 'relation') {
     if (rule.op === 'relation_contains' && typeof rule.value === 'string') {
       params.push(rule.prop_id, rule.value);
-      return "EXISTS (SELECT 1 FROM block_links l WHERE l.source_id = b.id AND l.link_type = 'relation' AND l.prop_id = ? AND l.target_id = ?)";
+      return "EXISTS (SELECT 1 FROM block_links l JOIN blocks tb ON tb.id = l.target_id AND tb.deleted_at IS NULL WHERE l.source_id = b.id AND l.link_type = 'relation' AND l.prop_id = ? AND l.target_id = ?)";
     }
     if (rule.op === 'is_empty') {
       params.push(rule.prop_id);
-      return "NOT EXISTS (SELECT 1 FROM block_links l WHERE l.source_id = b.id AND l.link_type = 'relation' AND l.prop_id = ?)";
+      return "NOT EXISTS (SELECT 1 FROM block_links l JOIN blocks tb ON tb.id = l.target_id AND tb.deleted_at IS NULL WHERE l.source_id = b.id AND l.link_type = 'relation' AND l.prop_id = ?)";
     }
     if (rule.op === 'is_not_empty') {
       params.push(rule.prop_id);
-      return "EXISTS (SELECT 1 FROM block_links l WHERE l.source_id = b.id AND l.link_type = 'relation' AND l.prop_id = ?)";
+      return "EXISTS (SELECT 1 FROM block_links l JOIN blocks tb ON tb.id = l.target_id AND tb.deleted_at IS NULL WHERE l.source_id = b.id AND l.link_type = 'relation' AND l.prop_id = ?)";
     }
     return null;
   }

@@ -124,6 +124,7 @@ interface WorkspaceState {
   forwardStack: HistoryEntry[];
   deletedIds: Set<string>;
   pageReloadKey: number;
+  paneReloadKey: Record<PaneId, number>;
   dbVersionMap: Record<string, number>;
   trashItems: TrashItem[];
   searchOpen: boolean;
@@ -147,6 +148,7 @@ interface WorkspaceState {
   aiWorkingDirs: Record<string, string>;
   aiProbeResults: Record<string, AgentProbeResult>;
   saveStatus: SaveStatus;
+  paneSaveStatus: Record<PaneId, SaveStatus>;
   lastOpCount: number;
   toastMessage: string | null;
   flushHandlers: Record<string, () => Promise<void>>;
@@ -173,7 +175,7 @@ interface WorkspaceState {
   toggleSplitView: () => Promise<void>;
   closeSplitView: () => Promise<void>;
   closeSplitPane: (pane: PaneId) => Promise<void>;
-  swapSplitPanes: () => void;
+  swapSplitPanes: () => Promise<void>;
   setFocusedPane: (pane: PaneId) => void;
   setSplitRatio: (ratio: number) => void;
   toggleFavorite: (id: string) => void;
@@ -212,17 +214,36 @@ interface WorkspaceState {
   setAiSelectedText: (text: string) => void;
   setAiWorkingDir: (targetId: string, dir: string) => void;
   setAiProbeResult: (provider: string, res: AgentProbeResult) => void;
-  setSaveStatus: (status: SaveStatus, opCount?: number) => void;
+  setSaveStatus: (status: SaveStatus, opCount?: number, paneId?: PaneId) => void;
   bumpDbVersion: (dbId: string) => void;
   showToast: (msg: string) => void;
   registerFlushHandler: (fn: (() => Promise<void>) | null, paneKey?: string) => void;
   registerEditorActions: (actions: EditorActionHandle | null) => void;
   setActiveBreadcrumb: (crumb: BreadcrumbOverride | null) => void;
-  flushActiveEditor: () => Promise<void>;
+  flushActiveEditor: () => Promise<boolean>;
   handleExternalChange: (payload: ExternalChangePayload) => Promise<void>;
 }
 
-let toastTimer: number | null = null;
+function deriveGlobalSaveStatus(
+  paneStatus: Record<PaneId, SaveStatus>,
+  hasSplit: boolean,
+  focusedPane: PaneId,
+): SaveStatus {
+  if (paneStatus.primary === 'error' || (hasSplit && paneStatus.secondary === 'error')) {
+    return 'error';
+  }
+  const active = hasSplit ? paneStatus[focusedPane] : paneStatus.primary;
+  if (active === 'saving' || active === 'dirty') return active;
+  if (hasSplit) {
+    const other: PaneId = focusedPane === 'primary' ? 'secondary' : 'primary';
+    if (paneStatus[other] === 'saving' || paneStatus[other] === 'dirty') {
+      return paneStatus[other];
+    }
+  }
+  return 'saved';
+}
+
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   navItems: [],
@@ -245,6 +266,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   forwardStack: [],
   deletedIds: new Set<string>(),
   pageReloadKey: 0,
+  paneReloadKey: { primary: 0, secondary: 0 },
   dbVersionMap: {},
   trashItems: [],
   searchOpen: false,
@@ -271,6 +293,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   aiWorkingDirs: loadJson<Record<string, string>>('kerno:aiWorkingDirs', {}),
   aiProbeResults: {},
   saveStatus: 'saved',
+  paneSaveStatus: { primary: 'saved', secondary: 'saved' },
   lastOpCount: 0,
   toastMessage: null,
   flushHandlers: {},
@@ -366,7 +389,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return;
     }
 
-    await get().flushActiveEditor();
+    if (!(await get().flushActiveEditor())) return;
     if (get().deletedIds.has(id)) return;
 
     try {
@@ -407,7 +430,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const idx = cur.tabs.findIndex((t) => t.id === id);
     if (idx === -1) return;
 
-    await cur.flushActiveEditor();
+    if (!(await cur.flushActiveEditor())) return;
 
     set((s) => {
       const nextTabs = s.tabs.filter((t) => t.id !== id);
@@ -514,7 +537,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return;
     }
 
-    await get().flushActiveEditor();
+    if (!(await get().flushActiveEditor())) return;
     const cur = get();
     const nav = cur.navItems.find((n) => n.id === id);
     const resolvedType = explicitType ?? nav?.type ?? 'page';
@@ -634,10 +657,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   async closeSplitPane(pane) {
     if (!get().splitId) return;
-    await get().flushActiveEditor();
+    if (!(await get().flushActiveEditor())) return;
     set((s) => {
       if (!s.splitId) return {};
       if (pane === 'primary') {
+        const nextPaneStatus: Record<PaneId, SaveStatus> = {
+          primary: s.paneSaveStatus.secondary,
+          secondary: 'saved',
+        };
         return {
           primaryId: s.splitId,
           primaryType: s.splitType,
@@ -645,20 +672,28 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           focusedPane: 'primary',
           activeId: s.splitId,
           activeType: s.splitType,
-          saveStatus: 'saved',
+          paneSaveStatus: nextPaneStatus,
+          saveStatus: deriveGlobalSaveStatus(nextPaneStatus, false, 'primary'),
         };
       }
+      const nextPaneStatus: Record<PaneId, SaveStatus> = {
+        primary: s.paneSaveStatus.primary,
+        secondary: 'saved',
+      };
       return {
         splitId: null,
         focusedPane: 'primary',
         activeId: s.primaryId,
         activeType: s.primaryType,
-        saveStatus: 'saved',
+        paneSaveStatus: nextPaneStatus,
+        saveStatus: deriveGlobalSaveStatus(nextPaneStatus, false, 'primary'),
       };
     });
   },
 
-  swapSplitPanes() {
+  async swapSplitPanes() {
+    if (!get().splitId || !get().primaryId) return;
+    if (!(await get().flushActiveEditor())) return;
     set((s) => {
       if (!s.splitId || !s.primaryId) return {};
       const nextPrimaryId = s.splitId;
@@ -666,6 +701,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       const nextSplitId = s.primaryId;
       const nextSplitType = s.primaryType;
       const nextFocused: PaneId = s.focusedPane === 'primary' ? 'secondary' : 'primary';
+      const nextPaneStatus: Record<PaneId, SaveStatus> = {
+        primary: s.paneSaveStatus.secondary,
+        secondary: s.paneSaveStatus.primary,
+      };
       return {
         primaryId: nextPrimaryId,
         primaryType: nextPrimaryType,
@@ -674,6 +713,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         focusedPane: nextFocused,
         activeId: nextFocused === 'primary' ? nextPrimaryId : nextSplitId,
         activeType: nextFocused === 'primary' ? nextPrimaryType : nextSplitType,
+        paneSaveStatus: nextPaneStatus,
+        saveStatus: deriveGlobalSaveStatus(nextPaneStatus, true, nextFocused),
       };
     });
   },
@@ -720,7 +761,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   async goBack() {
     const state = get();
     if (state.backStack.length === 0) return;
-    await state.flushActiveEditor();
+    if (!(await state.flushActiveEditor())) return;
 
     const cur = get();
     const stack = [...cur.backStack];
@@ -767,7 +808,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   async goForward() {
     const state = get();
     if (state.forwardStack.length === 0) return;
-    await state.flushActiveEditor();
+    if (!(await state.flushActiveEditor())) return;
 
     const cur = get();
     const stack = [...cur.forwardStack];
@@ -1396,11 +1437,19 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }));
   },
 
-  setSaveStatus(status, opCount) {
-    set((s) => ({
-      saveStatus: status,
-      lastOpCount: opCount !== undefined ? opCount : s.lastOpCount,
-    }));
+  setSaveStatus(status, opCount, paneId) {
+    set((s) => {
+      const targetPane: PaneId = paneId ?? (s.splitId ? s.focusedPane : 'primary');
+      const nextPaneStatus: Record<PaneId, SaveStatus> = {
+        ...s.paneSaveStatus,
+        [targetPane]: status,
+      };
+      return {
+        paneSaveStatus: nextPaneStatus,
+        saveStatus: deriveGlobalSaveStatus(nextPaneStatus, Boolean(s.splitId), s.focusedPane),
+        lastOpCount: opCount !== undefined ? opCount : s.lastOpCount,
+      };
+    });
   },
 
   bumpDbVersion(dbId) {
@@ -1413,9 +1462,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   showToast(msg) {
-    if (toastTimer !== null) window.clearTimeout(toastTimer);
+    if (toastTimer !== null) clearTimeout(toastTimer);
     set({ toastMessage: msg });
-    toastTimer = window.setTimeout(() => {
+    toastTimer = setTimeout(() => {
       set({ toastMessage: null });
       toastTimer = null;
     }, 4000);
@@ -1440,9 +1489,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   async flushActiveEditor() {
     const handlers = Object.values(get().flushHandlers);
-    if (handlers.length > 0) {
-      await Promise.all(handlers.map((fn) => fn()));
+    if (handlers.length === 0) return true;
+    const results = await Promise.allSettled(handlers.map((fn) => fn()));
+    const failed = results.find((r) => r.status === 'rejected');
+    if (failed) {
+      const st = get();
+      st.showToast(getMessages(st.locale).statusError);
+      return false;
     }
+    return true;
   },
 
   async handleExternalChange(payload) {
@@ -1466,22 +1521,44 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       });
     }
 
-    const visiblePageIds = [
-      state.primaryType === 'page' ? state.primaryId : null,
-      state.splitId && state.splitType === 'page' ? state.splitId : null,
-    ].filter((x): x is string => Boolean(x));
+    // 分屏下按窗格严格隔离外部变更重载：只重载受影响且本窗格已保存的页面，绝不冲掉另一窗格未落盘草稿
+    const panes: Array<{ pane: PaneId; pageId: string | null }> = [
+      { pane: 'primary', pageId: state.primaryType === 'page' ? state.primaryId : null },
+      {
+        pane: 'secondary',
+        pageId: state.splitId && state.splitType === 'page' ? state.splitId : null,
+      },
+    ];
+
+    const panesToReload: PaneId[] = [];
+    let hasConflict = false;
+
+    for (const { pane, pageId } of panes) {
+      if (!pageId) continue;
+      const isAffected = payload.full_reload || payload.affected_page_ids.includes(pageId);
+      if (!isAffected) continue;
+      if (state.paneSaveStatus[pane] === 'saved') {
+        panesToReload.push(pane);
+      } else {
+        hasConflict = true;
+      }
+    }
 
     const t = getMessages(state.locale);
-    const affectedVisible = visiblePageIds.some(
-      (pid) => payload.full_reload || payload.affected_page_ids.includes(pid),
-    );
-    if (affectedVisible) {
-      if (state.saveStatus === 'saved') {
-        set((s) => ({ pageReloadKey: s.pageReloadKey + 1 }));
-        state.showToast(t.toastExternalSync);
-      } else {
-        state.showToast(t.toastExternalConflict);
-      }
+    if (panesToReload.length > 0) {
+      set((s) => {
+        const nextPaneReload = { ...s.paneReloadKey };
+        for (const p of panesToReload) {
+          nextPaneReload[p] = (nextPaneReload[p] ?? 0) + 1;
+        }
+        return {
+          paneReloadKey: nextPaneReload,
+          pageReloadKey: s.pageReloadKey + 1,
+        };
+      });
+      state.showToast(hasConflict ? t.toastExternalConflict : t.toastExternalSync);
+    } else if (hasConflict) {
+      state.showToast(t.toastExternalConflict);
     }
   },
 }));

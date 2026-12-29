@@ -529,47 +529,51 @@ function InnerBlockNoteEditor({
   const titleTimerRef = useRef<number | null>(null);
   const pendingMetaRef = useRef<{ title: string; icon: string } | null>(null);
 
-  const flushTitleNow = useCallback(async () => {
-    if (titleTimerRef.current !== null) {
-      window.clearTimeout(titleTimerRef.current);
-      titleTimerRef.current = null;
-    }
-    const pending = pendingMetaRef.current;
-    if (!pending) return;
-    pendingMetaRef.current = null;
-    if (useWorkspaceStore.getState().deletedIds.has(page.id)) return;
+  const flushTitleNow = useCallback(
+    async (throwOnError = false) => {
+      if (titleTimerRef.current !== null) {
+        window.clearTimeout(titleTimerRef.current);
+        titleTimerRef.current = null;
+      }
+      const pending = pendingMetaRef.current;
+      if (!pending) return;
+      pendingMetaRef.current = null;
+      if (useWorkspaceStore.getState().deletedIds.has(page.id)) return;
 
-    setSaveStatus('saving');
-    try {
-      await apiClient.applyOps(
-        [
-          {
-            op: 'upsert_block',
-            id: page.id,
-            parent_id: page.parent_id,
-            page_id: page.page_id,
-            type: 'page',
-            rank: page.rank,
-            content: { ...page.content, title: pending.title || t.untitledPage, icon: pending.icon },
-            plain_text: pending.title || t.untitledPage,
-            mentions: [],
-          },
-        ],
-        false,
-      );
-      setSaveStatus('saved', 1);
-    } catch {
-      pendingMetaRef.current = pending;
-      setSaveStatus('error');
-    }
-  }, [page.id, page.parent_id, page.page_id, page.rank, page.content, setSaveStatus, t.untitledPage]);
+      setSaveStatus('saving', undefined, paneId);
+      try {
+        await apiClient.applyOps(
+          [
+            {
+              op: 'upsert_block',
+              id: page.id,
+              parent_id: page.parent_id,
+              page_id: page.page_id,
+              type: 'page',
+              rank: page.rank,
+              content: { ...page.content, title: pending.title || t.untitledPage, icon: pending.icon },
+              plain_text: pending.title || t.untitledPage,
+              mentions: [],
+            },
+          ],
+          false,
+        );
+        setSaveStatus('saved', 1, paneId);
+      } catch (err) {
+        pendingMetaRef.current = pending;
+        setSaveStatus('error', undefined, paneId);
+        if (throwOnError) throw err;
+      }
+    },
+    [page.id, page.parent_id, page.page_id, page.rank, page.content, paneId, setSaveStatus, t.untitledPage],
+  );
 
   useEffect(() => {
     const controller = new PageSyncController(
       page.id,
       initialBaseline,
       () => editor.document as unknown as EditorBlockLike[],
-      (status, opCount) => setSaveStatus(status, opCount),
+      (status, opCount) => setSaveStatus(status, opCount, paneId),
       (deletedContainerIds, restoredContainerIds) => {
         if (deletedContainerIds.length > 0) {
           notifyContainersDeleted(deletedContainerIds);
@@ -591,13 +595,17 @@ function InnerBlockNoteEditor({
         pendingMetaRef.current = null;
         return;
       }
-      await flushTitleNow();
+      await flushTitleNow(true);
       await controller.flush();
     }, paneId);
 
-    const onBeforeUnload = () => {
-      void flushTitleNow();
-      void controller.flush();
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (pendingMetaRef.current || controller.hasPendingChanges()) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+      void flushTitleNow(false);
+      void controller.flush().catch(() => {});
     };
     window.addEventListener('beforeunload', onBeforeUnload);
 
@@ -626,10 +634,10 @@ function InnerBlockNoteEditor({
   const persistTitle = (nextTitle: string, nextIcon: string) => {
     updatePageMeta(page.id, nextTitle, nextIcon);
     pendingMetaRef.current = { title: nextTitle, icon: nextIcon };
-    setSaveStatus('dirty');
+    setSaveStatus('dirty', undefined, paneId);
     if (titleTimerRef.current !== null) window.clearTimeout(titleTimerRef.current);
     titleTimerRef.current = window.setTimeout(() => {
-      void flushTitleNow();
+      void flushTitleNow(false);
     }, 200);
   };
 
@@ -1308,7 +1316,7 @@ export function PageEditor({
   pageId: string;
   paneId?: 'primary' | 'secondary';
 }) {
-  const pageReloadKey = useWorkspaceStore((s) => s.pageReloadKey);
+  const pageReloadKey = useWorkspaceStore((s) => s.paneReloadKey[paneId]);
   const recoverFromMissingPage = useWorkspaceStore((s) => s.recoverFromMissingPage);
   const { locale, t } = useI18n();
   const [loading, setLoading] = useState(true);

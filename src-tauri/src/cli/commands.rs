@@ -619,16 +619,23 @@ pub fn cmd_page_update(
             }
         }
 
-        // 2b. 再软删除所有旧的顶层非保护内容块（其下普通子块会被安全递归软删，但已提升的子页不受影响）
+        // 2b. 先解析新 Markdown 块：若传入了非空内容但解析出 0 个块，拒绝覆盖并保留原正文
+        let new_body_ops =
+            parse_markdown_to_block_ops(&state.conn, page_id, page_id, md, max_top_rank.as_deref())?;
+        if !md.trim().is_empty() && new_body_ops.is_empty() {
+            return Err(CliError::usage(
+                "Provided Markdown content is non-empty but could not be converted into any blocks; existing page content was preserved.",
+            ));
+        }
+
+        // 2c. 再软删除所有旧的顶层非保护内容块（其下普通子块会被安全递归软删，但已提升的子页不受影响）
         for b in &existing_blocks {
             if b.parent_id.as_deref() == Some(page_id) && !is_protected(b) {
                 ops.push(MutationOp::SoftDeleteBlock { id: b.id.clone() });
             }
         }
 
-        // 2c. 写入新 Markdown 块（排在保留子实体之后，rank 严格递增）
-        let new_body_ops =
-            parse_markdown_to_block_ops(&state.conn, page_id, page_id, md, max_top_rank.as_deref())?;
+        // 2d. 写入新 Markdown 块（排在保留子实体之后，rank 严格递增）
         new_block_count = new_body_ops.len();
         ops.extend(new_body_ops);
     }

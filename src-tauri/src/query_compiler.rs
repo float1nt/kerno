@@ -217,19 +217,19 @@ fn compile_rule(
                 params.push(SqlVal::Text(rule.prop_id.clone()));
                 params.push(SqlVal::Text(target_id.clone()));
                 Some(
-                    "EXISTS (SELECT 1 FROM block_links l WHERE l.source_id = b.id AND l.link_type = 'relation' AND l.prop_id = ? AND l.target_id = ?)".to_string(),
+                    "EXISTS (SELECT 1 FROM block_links l JOIN blocks tb ON tb.id = l.target_id AND tb.deleted_at IS NULL WHERE l.source_id = b.id AND l.link_type = 'relation' AND l.prop_id = ? AND l.target_id = ?)".to_string(),
                 )
             }
             (FilterOp::IsEmpty, _) => {
                 params.push(SqlVal::Text(rule.prop_id.clone()));
                 Some(
-                    "NOT EXISTS (SELECT 1 FROM block_links l WHERE l.source_id = b.id AND l.link_type = 'relation' AND l.prop_id = ?)".to_string(),
+                    "NOT EXISTS (SELECT 1 FROM block_links l JOIN blocks tb ON tb.id = l.target_id AND tb.deleted_at IS NULL WHERE l.source_id = b.id AND l.link_type = 'relation' AND l.prop_id = ?)".to_string(),
                 )
             }
             (FilterOp::IsNotEmpty, _) => {
                 params.push(SqlVal::Text(rule.prop_id.clone()));
                 Some(
-                    "EXISTS (SELECT 1 FROM block_links l WHERE l.source_id = b.id AND l.link_type = 'relation' AND l.prop_id = ?)".to_string(),
+                    "EXISTS (SELECT 1 FROM block_links l JOIN blocks tb ON tb.id = l.target_id AND tb.deleted_at IS NULL WHERE l.source_id = b.id AND l.link_type = 'relation' AND l.prop_id = ?)".to_string(),
                 )
             }
             _ => None,

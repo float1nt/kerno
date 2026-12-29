@@ -1167,4 +1167,154 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn markdown_table_roundtrip_and_undo_tx_double_undo_protection() {
+        let (state, dir) = make_temp_state(false);
+        {
+            let mut conn = state.write_conn.lock().unwrap();
+            let mut clk = state.clock.lock().unwrap();
+
+            // 1. 测试纯 Markdown 表格与混合正文解析 + 回渲染
+            let page_id = Uuid::now_v7().to_string();
+            let tx_create = apply_ops(
+                &mut conn,
+                &mut clk,
+                &[MutationOp::UpsertBlock {
+                    id: page_id.clone(),
+                    parent_id: None,
+                    page_id: page_id.clone(),
+                    block_type: "page".into(),
+                    rank: "a0".into(),
+                    content: json!({ "title": "Old", "icon": "icon:file-text" }),
+                    plain_text: "Old".into(),
+                    mentions: vec![],
+                }],
+                true,
+            )
+            .unwrap();
+            assert!(!tx_create.tx_id.is_empty());
+
+            let table_md = "| 字段 | 说明 |\n| --- | --- |\n| 延迟 | **< 10ms** |\n| 引擎 | `SQLite` |\n";
+            let table_ops = crate::markdown_io::parse_markdown_to_block_ops(
+                &conn, &page_id, &page_id, table_md, None,
+            )
+            .unwrap();
+            assert_eq!(table_ops.len(), 1);
+            apply_ops(&mut conn, &mut clk, &table_ops, true).unwrap();
+
+            let bundle = crate::query_engine::load_page(&conn, &page_id).unwrap();
+            let rendered = crate::markdown_io::render_page_to_markdown(&conn, &bundle).unwrap();
+            assert!(rendered.contains("| 字段 | 说明 |"));
+            assert!(rendered.contains("| 延迟 | **< 10ms** |"));
+            assert!(rendered.contains("| 引擎 | `SQLite` |"));
+
+            // 2. 测试普通 undo_tx：Old -> Edit -> 撤销 -> My new title -> 再次撤销同一 tx 必须被拒绝
+            let tx_edit = apply_ops(
+                &mut conn,
+                &mut clk,
+                &[MutationOp::UpsertBlock {
+                    id: page_id.clone(),
+                    parent_id: None,
+                    page_id: page_id.clone(),
+                    block_type: "page".into(),
+                    rank: "a0".into(),
+                    content: json!({ "title": "Edit", "icon": "icon:file-text" }),
+                    plain_text: "Edit".into(),
+                    mentions: vec![],
+                }],
+                true,
+            )
+            .unwrap();
+            undo_tx(&mut conn, &mut clk, &tx_edit.tx_id).unwrap();
+            let after_first_undo: String = conn
+                .query_row(
+                    "SELECT plain_text FROM blocks WHERE id = ?1",
+                    rusqlite::params![page_id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(after_first_undo, "Old");
+
+            // 手动改为 My new title
+            let tx_new = apply_ops(
+                &mut conn,
+                &mut clk,
+                &[MutationOp::UpsertBlock {
+                    id: page_id.clone(),
+                    parent_id: None,
+                    page_id: page_id.clone(),
+                    block_type: "page".into(),
+                    rank: "a0".into(),
+                    content: json!({ "title": "My new title", "icon": "icon:file-text" }),
+                    plain_text: "My new title".into(),
+                    mentions: vec![],
+                }],
+                true,
+            )
+            .unwrap();
+            // 重复撤销旧 tx_edit 必须拒绝，标题保持 My new title
+            assert!(undo_tx(&mut conn, &mut clk, &tx_edit.tx_id).is_err());
+            let still_new: String = conn
+                .query_row(
+                    "SELECT plain_text FROM blocks WHERE id = ?1",
+                    rusqlite::params![page_id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(still_new, "My new title");
+
+            // 3. 测试正常连续撤销：My new title -> V2 -> V3 -> undo(V3) -> undo(V2) -> undo(My new title)
+            let tx_v2 = apply_ops(
+                &mut conn,
+                &mut clk,
+                &[MutationOp::UpsertBlock {
+                    id: page_id.clone(),
+                    parent_id: None,
+                    page_id: page_id.clone(),
+                    block_type: "page".into(),
+                    rank: "a0".into(),
+                    content: json!({ "title": "V2", "icon": "icon:file-text" }),
+                    plain_text: "V2".into(),
+                    mentions: vec![],
+                }],
+                true,
+            )
+            .unwrap();
+            let tx_v3 = apply_ops(
+                &mut conn,
+                &mut clk,
+                &[MutationOp::UpsertBlock {
+                    id: page_id.clone(),
+                    parent_id: None,
+                    page_id: page_id.clone(),
+                    block_type: "page".into(),
+                    rank: "a0".into(),
+                    content: json!({ "title": "V3", "icon": "icon:file-text" }),
+                    plain_text: "V3".into(),
+                    mentions: vec![],
+                }],
+                true,
+            )
+            .unwrap();
+            // 跳级直接撤销过期的 tx_v2 必须被拒绝
+            assert!(undo_tx(&mut conn, &mut clk, &tx_v2.tx_id).is_err());
+            // 先撤 V3 再撤 V2 必须成功
+            undo_tx(&mut conn, &mut clk, &tx_v3.tx_id).unwrap();
+            undo_tx(&mut conn, &mut clk, &tx_v2.tx_id).unwrap();
+            undo_tx(&mut conn, &mut clk, &tx_new.tx_id).unwrap();
+            let restored_old: String = conn
+                .query_row(
+                    "SELECT plain_text FROM blocks WHERE id = ?1",
+                    rusqlite::params![page_id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(restored_old, "Old");
+            // 撤销不存在的事务必须报错
+            assert!(undo_tx(&mut conn, &mut clk, "tx_nonexistent_999").is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

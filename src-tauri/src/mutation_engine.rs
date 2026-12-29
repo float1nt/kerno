@@ -1,6 +1,6 @@
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use chrono::{DateTime, NaiveDate, Utc};
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
@@ -124,21 +124,231 @@ pub fn apply_ops_in_tx(
 }
 
 pub fn undo_tx(conn: &mut Connection, clock: &mut HlcClock, tx_id: &str) -> Result<ApplyOpsResult> {
-    let inverse_ops: Vec<MutationOp> = {
-        let mut stmt = conn.prepare(
-            "SELECT inverse_payload FROM op_log
-             WHERE tx_id = ?1 AND inverse_payload IS NOT NULL
-             ORDER BY seq DESC",
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+    // 1. 禁止重复撤销同一事务
+    let already_undone: Option<String> = tx
+        .query_row(
+            "SELECT value FROM local_meta WHERE key = ?1",
+            params![format!("undone_tx:{}", tx_id)],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if already_undone.is_some() {
+        return Err(anyhow!(
+            "事务 {} 已被撤销过，禁止重复撤销以免覆盖后续编辑",
+            tx_id
+        ));
+    }
+
+    // 2. 在同一写事务内读取原事务全部操作，收集各实体首次 seq 与拟软删块集合
+    let mut min_seq_by_entity: std::collections::HashMap<(String, String), i64> =
+        std::collections::HashMap::new();
+    let mut blocks_to_soft_delete: HashSet<String> = HashSet::new();
+    let mut inverse_ops: Vec<MutationOp> = Vec::new();
+    let mut total_rows = 0usize;
+
+    {
+        let mut stmt = tx.prepare(
+            "SELECT seq, entity_type, entity_id, inverse_payload
+             FROM op_log
+             WHERE tx_id = ?1
+             ORDER BY seq ASC",
         )?;
-        let rows = stmt.query_map(params![tx_id], |r| r.get::<_, String>(0))?;
-        let mut ops = Vec::new();
+        let rows = stmt.query_map(params![tx_id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        })?;
         for row in rows {
-            ops.push(serde_json::from_str::<MutationOp>(&row?)?);
+            let (seq, entity_type, entity_id, inv_json) = row?;
+            total_rows += 1;
+            let entry = min_seq_by_entity
+                .entry((entity_type, entity_id))
+                .or_insert(seq);
+            if seq < *entry {
+                *entry = seq;
+            }
+            if let Some(inv_str) = inv_json {
+                let op: MutationOp = serde_json::from_str(&inv_str)?;
+                if let MutationOp::SoftDeleteBlock { ref id } = op {
+                    blocks_to_soft_delete.insert(id.clone());
+                }
+                inverse_ops.push(op);
+            }
         }
-        ops
+    }
+
+    if total_rows == 0 {
+        return Err(anyhow!("未找到事务 {}，无法撤销", tx_id));
+    }
+    if inverse_ops.is_empty() {
+        return Err(anyhow!("事务 {} 不包含可撤销的逆操作", tx_id));
+    }
+    inverse_ops.reverse();
+
+    // 辅助函数：判断后续事务 later_tx 是否已被正常撤销或属于撤销回放事务（支持合法的连续后退撤销）
+    let is_unwound_or_undo_tx = |later_tx: &str| -> Result<bool> {
+        let count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM local_meta WHERE key = ?1 OR key = ?2",
+            params![
+                format!("undone_tx:{}", later_tx),
+                format!("undo_result_tx:{}", later_tx)
+            ],
+            |r| r.get(0),
+        )?;
+        Ok(count > 0)
     };
 
-    apply_ops(conn, clock, &inverse_ops, false)
+    // 3. 冲突检测 A：目标实体在本次首次写入之后，是否存在尚未撤销的后续写入
+    {
+        let mut conflict_stmt = tx.prepare(
+            "SELECT tx_id FROM op_log
+             WHERE seq > ?1 AND entity_type = ?2 AND entity_id = ?3
+             ORDER BY seq ASC",
+        )?;
+        for ((entity_type, entity_id), min_seq) in &min_seq_by_entity {
+            let rows = conflict_stmt.query_map(params![min_seq, entity_type, entity_id], |r| {
+                r.get::<_, String>(0)
+            })?;
+            for row in rows {
+                let later_tx = row?;
+                if later_tx != tx_id && !is_unwound_or_undo_tx(&later_tx)? {
+                    return Err(anyhow!(
+                        "检测到 {}（{}）在事务 {} 之后存在更新的编辑（{}），已拒绝撤销以保护新内容",
+                        entity_type,
+                        entity_id,
+                        tx_id,
+                        later_tx
+                    ));
+                }
+            }
+        }
+    }
+
+    // 4. 冲突检测 B：拟软删块的完整影响范围（子块、属性、出向/入向关联、库结构）
+    if !blocks_to_soft_delete.is_empty() {
+        let mut desc_stmt = tx.prepare(
+            "WITH RECURSIVE sub(id) AS (
+                 SELECT id FROM blocks WHERE parent_id = ?1 AND deleted_at IS NULL
+                 UNION ALL
+                 SELECT b.id FROM blocks b JOIN sub s ON b.parent_id = s.id WHERE b.deleted_at IS NULL
+             )
+             SELECT id FROM sub",
+        )?;
+        let mut attached_op_stmt = tx.prepare(
+            "SELECT tx_id, entity_type, entity_id FROM op_log
+             WHERE seq > ?1
+               AND entity_type IN ('prop_val', 'link')
+               AND substr(entity_id, 1, length(?2) + 1) = ?2 || ':'
+             ORDER BY seq ASC",
+        )?;
+        let mut inbound_link_stmt = tx.prepare(
+            "SELECT l.source_id, l.prop_id
+             FROM block_links l
+             JOIN blocks sb ON sb.id = l.source_id AND sb.deleted_at IS NULL
+             WHERE l.target_id = ?1 AND l.link_type = 'relation'",
+        )?;
+        let mut db_schema_op_stmt = tx.prepare(
+            "SELECT o.tx_id, o.entity_type, o.entity_id
+             FROM op_log o
+             WHERE o.seq > ?1
+               AND (
+                 (o.entity_type = 'prop_def' AND o.entity_id IN (SELECT id FROM property_defs WHERE db_id = ?2))
+                 OR
+                 (o.entity_type = 'view' AND o.entity_id IN (SELECT id FROM database_views WHERE db_id = ?2))
+               )
+             ORDER BY o.seq ASC",
+        )?;
+
+        for del_id in &blocks_to_soft_delete {
+            let del_min_seq = min_seq_by_entity
+                .get(&("block".to_string(), del_id.clone()))
+                .copied()
+                .unwrap_or(0);
+
+            for row in desc_stmt.query_map(params![del_id], |r| r.get::<_, String>(0))? {
+                let desc_id = row?;
+                if !blocks_to_soft_delete.contains(&desc_id) {
+                    return Err(anyhow!(
+                        "块（{}）下存在后续新增子块（{}），已拒绝撤销",
+                        del_id,
+                        desc_id
+                    ));
+                }
+            }
+
+            for row in attached_op_stmt.query_map(params![del_min_seq, del_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })? {
+                let (later_tx, ent_type, ent_id) = row?;
+                if later_tx != tx_id && !is_unwound_or_undo_tx(&later_tx)? {
+                    return Err(anyhow!(
+                        "块（{}）关联的 {}（{}）在创建后已被修改，已拒绝撤销",
+                        del_id,
+                        ent_type,
+                        ent_id
+                    ));
+                }
+            }
+
+            for row in inbound_link_stmt.query_map(params![del_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })? {
+                let (src_id, prop_id) = row?;
+                if !blocks_to_soft_delete.contains(&src_id)
+                    && !min_seq_by_entity
+                        .contains_key(&("link".to_string(), format!("{}:{}", src_id, prop_id)))
+                {
+                    return Err(anyhow!(
+                        "其他存活记录（{}）已通过关联字段指向块（{}），已拒绝撤销以保护引用",
+                        src_id,
+                        del_id
+                    ));
+                }
+            }
+
+            for row in db_schema_op_stmt.query_map(params![del_min_seq, del_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })? {
+                let (later_tx, ent_type, ent_id) = row?;
+                if later_tx != tx_id && !is_unwound_or_undo_tx(&later_tx)? {
+                    return Err(anyhow!(
+                        "数据库（{}）下的 {}（{}）在创建后已被修改，已拒绝撤销",
+                        del_id,
+                        ent_type,
+                        ent_id
+                    ));
+                }
+            }
+        }
+    }
+
+    // 5. 在同一事务内执行逆操作并记录已撤销标记
+    let res = apply_ops_in_tx(&tx, clock, &inverse_ops, false, None)?;
+    tx.execute(
+        "INSERT INTO local_meta (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![format!("undone_tx:{}", tx_id), res.tx_id],
+    )?;
+    tx.execute(
+        "INSERT INTO local_meta (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![format!("undo_result_tx:{}", res.tx_id), tx_id],
+    )?;
+    tx.commit()?;
+    Ok(res)
 }
 
 fn exec_single_op(

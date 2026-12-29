@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{anyhow, Result};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
 use crate::db::{query_max_op_seq, AppState};
@@ -180,6 +180,20 @@ pub fn undo_agent_run_txs(
 
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
+    // 0. 防止重复撤销已撤销过的 AI 事务
+    for tid in &ordered_tx_ids {
+        let already: Option<String> = tx
+            .query_row(
+                "SELECT value FROM local_meta WHERE key = ?1",
+                params![format!("undone_tx:{}", tid)],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if already.is_some() {
+            return Err(anyhow!("事务 {} 已被撤销过，无法重复批量撤销", tid));
+        }
+    }
+
     // 记录每个 (entity_type, entity_id) 在本次 AI 运行中的首次 seq（而非末次），
     // 以同时拦截「夹在同轮多次 AI 写入之间」以及「最后一次 AI 写入之后」的非本次事务修改。
     let mut min_seq_by_entity: HashMap<(String, String), i64> = HashMap::new();
@@ -286,6 +300,12 @@ pub fn undo_agent_run_txs(
                AND substr(entity_id, 1, length(?2) + 1) = ?2 || ':'
              ORDER BY seq ASC",
         )?;
+        let mut inbound_link_stmt = tx.prepare(
+            "SELECT l.source_id, l.prop_id
+             FROM block_links l
+             JOIN blocks sb ON sb.id = l.source_id AND sb.deleted_at IS NULL
+             WHERE l.target_id = ?1 AND l.link_type = 'relation'",
+        )?;
         let mut db_schema_op_stmt = tx.prepare(
             "SELECT o.tx_id, o.entity_type, o.entity_id
              FROM op_log o
@@ -335,6 +355,24 @@ pub fn undo_agent_run_txs(
                 }
             }
 
+            // B2b：检查其他存活记录指向该拟删块的反向关联（target_id = del_id）
+            let inbound_rows = inbound_link_stmt.query_map(params![del_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for row in inbound_rows {
+                let (src_id, prop_id) = row?;
+                if !blocks_to_soft_delete.contains(&src_id)
+                    && !min_seq_by_entity
+                        .contains_key(&("link".to_string(), format!("{}:{}", src_id, prop_id)))
+                {
+                    return Err(anyhow!(
+                        "检测到其他存活记录（{}）已通过关联字段指向块（{}），为防止破坏引用已中止本次批量撤销",
+                        src_id,
+                        del_id
+                    ));
+                }
+            }
+
             let schema_rows = db_schema_op_stmt.query_map(params![del_min_seq, del_id], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -368,7 +406,19 @@ pub fn undo_agent_run_txs(
 
     let reverted_ops = all_inverse_ops.len();
     if !all_inverse_ops.is_empty() {
-        apply_ops_in_tx(&tx, &mut clk, &all_inverse_ops, false, None)?;
+        let undo_res = apply_ops_in_tx(&tx, &mut clk, &all_inverse_ops, false, None)?;
+        for tid in &ordered_tx_ids {
+            tx.execute(
+                "INSERT INTO local_meta (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![format!("undone_tx:{}", tid), undo_res.tx_id],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO local_meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![format!("undo_result_tx:{}", undo_res.tx_id), run_id],
+        )?;
     }
 
     tx.commit()?;
@@ -1213,6 +1263,166 @@ mod tests {
             collect_run_changes(&conn, before_db, Some(&dev_db)).unwrap()
         };
         assert!(undo_agent_run_txs(&state, run_db, &ch_db.tx_ids).is_err());
+
+        // 回归 3（07）：AI 在库 B 新建记录 -> 用户从库 A 的既有记录关联到它 -> AI 撤销必须拒绝；
+        // 且当目标记录被手动软删后，关联筛选 IsNotEmpty / IsEmpty 必须与可见关联数完全一致
+        let run_inbound = "run_inbound_rel_005";
+        let dev_inbound = format_agent_device_id(&state.device_id, run_inbound).unwrap();
+        let before_inbound = {
+            let conn = state.read_conn.lock().unwrap();
+            query_max_op_seq(&conn).unwrap()
+        };
+        let ai_target_in_b = Uuid::now_v7().to_string();
+        let existing_src_in_a = Uuid::now_v7().to_string();
+        {
+            let mut conn = state.write_conn.lock().unwrap();
+            let mut clk = state.clock.lock().unwrap();
+            // 先创建库 A 的既有记录
+            apply_ops_with_device(
+                &mut conn,
+                &mut clk,
+                &[MutationOp::UpsertBlock {
+                    id: existing_src_in_a.clone(),
+                    parent_id: Some(db_id.clone()),
+                    page_id: existing_src_in_a.clone(),
+                    block_type: "page".into(),
+                    rank: "z0".into(),
+                    content: json!({ "title": "库A既有记录", "icon": "icon:file-text" }),
+                    plain_text: "库A既有记录".into(),
+                    mentions: vec![],
+                }],
+                true,
+                None,
+            )
+            .unwrap();
+            // AI 在关联目标库中新建记录
+            apply_ops_with_device(
+                &mut conn,
+                &mut clk,
+                &[MutationOp::UpsertBlock {
+                    id: ai_target_in_b.clone(),
+                    parent_id: Some(ref_db_id.clone()),
+                    page_id: ai_target_in_b.clone(),
+                    block_type: "page".into(),
+                    rank: "z0".into(),
+                    content: json!({ "title": "AI目标记录", "icon": "icon:file-text" }),
+                    plain_text: "AI目标记录".into(),
+                    mentions: vec![],
+                }],
+                true,
+                Some(&dev_inbound),
+            )
+            .unwrap();
+            // 用户从库 A 既有记录关联到 AI 新建的目标记录
+            apply_ops_with_device(
+                &mut conn,
+                &mut clk,
+                &[MutationOp::SetRelationLinks {
+                    source_id: existing_src_in_a.clone(),
+                    prop_id: prop_rel_id.clone(),
+                    targets: vec![crate::models::RelationTargetInput {
+                        target_id: ai_target_in_b.clone(),
+                        rank: "a0".into(),
+                    }],
+                }],
+                true,
+                None,
+            )
+            .unwrap();
+        }
+        let (_, ch_inbound) = {
+            let conn = state.read_conn.lock().unwrap();
+            collect_run_changes(&conn, before_inbound, Some(&dev_inbound)).unwrap()
+        };
+        assert!(undo_agent_run_txs(&state, run_inbound, &ch_inbound.tx_ids).is_err());
+
+        // 手动软删目标记录后，校验 IsNotEmpty 不再误命中该记录，IsEmpty 能正确命中；恢复后关联重新可见
+        {
+            let mut conn = state.write_conn.lock().unwrap();
+            let mut clk = state.clock.lock().unwrap();
+            apply_ops_with_device(
+                &mut conn,
+                &mut clk,
+                &[MutationOp::SoftDeleteBlock {
+                    id: ai_target_in_b.clone(),
+                }],
+                true,
+                None,
+            )
+            .unwrap();
+            let non_empty = crate::query_compiler::execute_two_stage_view_query(
+                &conn,
+                &crate::models::ViewQuerySpec {
+                    db_id: db_id.clone(),
+                    filter: Some(crate::models::FilterNode::Rule {
+                        rule: crate::models::FilterRule {
+                            prop_id: prop_rel_id.clone(),
+                            op: crate::models::FilterOp::IsNotEmpty,
+                            value: None,
+                        },
+                    }),
+                    sorts: vec![],
+                    limit: 100,
+                    offset: 0,
+                },
+            )
+            .unwrap();
+            assert!(!non_empty.rows.iter().any(|r| r.block.id == existing_src_in_a));
+
+            let empty_res = crate::query_compiler::execute_two_stage_view_query(
+                &conn,
+                &crate::models::ViewQuerySpec {
+                    db_id: db_id.clone(),
+                    filter: Some(crate::models::FilterNode::Rule {
+                        rule: crate::models::FilterRule {
+                            prop_id: prop_rel_id.clone(),
+                            op: crate::models::FilterOp::IsEmpty,
+                            value: None,
+                        },
+                    }),
+                    sorts: vec![],
+                    limit: 100,
+                    offset: 0,
+                },
+            )
+            .unwrap();
+            assert!(empty_res.rows.iter().any(|r| r.block.id == existing_src_in_a));
+
+            // 恢复目标记录后，非空筛选与关联展示恢复一致
+            apply_ops_with_device(
+                &mut conn,
+                &mut clk,
+                &[MutationOp::RestoreBlock {
+                    id: ai_target_in_b.clone(),
+                }],
+                true,
+                None,
+            )
+            .unwrap();
+            let restored_non_empty = crate::query_compiler::execute_two_stage_view_query(
+                &conn,
+                &crate::models::ViewQuerySpec {
+                    db_id: db_id.clone(),
+                    filter: Some(crate::models::FilterNode::Rule {
+                        rule: crate::models::FilterRule {
+                            prop_id: prop_rel_id.clone(),
+                            op: crate::models::FilterOp::IsNotEmpty,
+                            value: None,
+                        },
+                    }),
+                    sorts: vec![],
+                    limit: 100,
+                    offset: 0,
+                },
+            )
+            .unwrap();
+            let row = restored_non_empty
+                .rows
+                .iter()
+                .find(|r| r.block.id == existing_src_in_a)
+                .unwrap();
+            assert_eq!(row.properties.get(&prop_rel_id).unwrap().relations.len(), 1);
+        }
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

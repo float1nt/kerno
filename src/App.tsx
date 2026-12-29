@@ -95,7 +95,8 @@ export function App() {
   const suppressTabClickRef = useRef(false);
 
   const handleManualSave = useCallback(async () => {
-    await flushActiveEditor();
+    const ok = await flushActiveEditor();
+    if (!ok) return;
     setSavedFlash(true);
     if (savedFlashTimerRef.current !== null) {
       window.clearTimeout(savedFlashTimerRef.current);
@@ -172,13 +173,20 @@ export function App() {
           if (closing) return;
           closing = true;
           event.preventDefault();
-          try {
-            await Promise.race([
-              useWorkspaceStore.getState().flushActiveEditor(),
-              new Promise((r) => setTimeout(r, 3000)),
-            ]);
-          } finally {
+          const saved = await useWorkspaceStore.getState().flushActiveEditor();
+          if (saved) {
             await win.destroy();
+            return;
+          }
+          const st = useWorkspaceStore.getState();
+          const msg =
+            st.locale === 'zh'
+              ? '当前仍有未保存内容且落盘失败。确认放弃未保存的更改并强制关闭窗口吗？'
+              : 'Some changes failed to save. Force close and discard unsaved edits?';
+          if (window.confirm(msg)) {
+            await win.destroy();
+          } else {
+            closing = false;
           }
         });
       });
@@ -481,7 +489,7 @@ export function App() {
 
           if (!cancelled && currentSide) {
             if (payload.source === 'pane') {
-              swapSplitPanes();
+              void swapSplitPanes();
             } else {
               void openInSplit(payload.id, payload.type, currentSide);
             }
@@ -561,7 +569,7 @@ export function App() {
                   title={locale === 'zh' ? '交换左右分屏' : 'Swap panes'}
                   onClick={(e) => {
                     e.stopPropagation();
-                    swapSplitPanes();
+                    void swapSplitPanes();
                   }}
                 >
                   <ArrowLeftRight size={12} />
@@ -671,9 +679,15 @@ export function App() {
           <div className="topbar-right-group">
             {saveStatus === 'error' && (
               <div className="topbar-status">
-                <span className="status-pill error">
+                <button
+                  type="button"
+                  className="status-pill error"
+                  style={{ border: 'none', cursor: 'pointer' }}
+                  title={locale === 'zh' ? '点击重试保存' : 'Click to retry save'}
+                  onClick={() => void handleManualSave()}
+                >
                   <CloudOff size={ICON_SIZE.xs} /> {t.statusError}
-                </span>
+                </button>
               </div>
             )}
 
