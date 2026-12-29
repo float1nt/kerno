@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import {
+  ArrowDown,
   ArrowLeft,
   ArrowRight,
   FileSpreadsheet,
@@ -26,7 +27,7 @@ import { apiClient, isTauriRuntime } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { ICON_SIZE } from '../../styles/tokens';
 import { useWorkspaceStore } from '../../store/workspaceStore';
-import { AgentComposer } from './AgentComposer';
+import { AgentComposer, type ExtraContextChip } from './AgentComposer';
 import { AgentHistoryView } from './AgentHistoryView';
 import { AgentTurnCard } from './AgentTurnCard';
 import {
@@ -108,6 +109,7 @@ export function AgentDrawer() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyQuery, setHistoryQuery] = useState('');
   const [prompt, setPrompt] = useState('');
+  const [extraContexts, setExtraContexts] = useState<ExtraContextChip[]>([]);
   const [showCwdInput, setShowCwdInput] = useState(false);
   const [cwdDraft, setCwdDraft] = useState('');
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
@@ -121,6 +123,8 @@ export function AgentDrawer() {
   const feedRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const initializedHistoryRef = useRef(false);
+  const isPinnedToBottomRef = useRef(true);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
 
   const commitSessionState = useCallback(
     (updater: (prev: AgentSessionStoreState) => AgentSessionStoreState) => {
@@ -291,6 +295,7 @@ export function AgentDrawer() {
       initializedHistoryRef.current = false;
       setPersistErrorMap({});
       setThreads([]);
+      setExtraContexts([]);
       setHistoryOpen(false);
       commitSessionState(() => createInitialSessionState());
       void refreshThreads();
@@ -308,10 +313,36 @@ export function AgentDrawer() {
   const activeRunningJob = getActiveRunningJob(sessionState);
 
   useEffect(() => {
-    if (feedRef.current && !historyOpen) {
+    if (feedRef.current && !historyOpen && isPinnedToBottomRef.current) {
       feedRef.current.scrollTop = feedRef.current.scrollHeight;
     }
   }, [runs, historyOpen, sessionState.activeThreadId]);
+
+  // 切换会话时重置为跟随底部
+  useEffect(() => {
+    isPinnedToBottomRef.current = true;
+    setShowScrollToBottom(false);
+    if (feedRef.current && !historyOpen) {
+      feedRef.current.scrollTop = feedRef.current.scrollHeight;
+    }
+  }, [sessionState.activeThreadId, historyOpen]);
+
+  const handleFeedScroll = useCallback(() => {
+    const el = feedRef.current;
+    if (!el) return;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const atBottom = distance < 48;
+    isPinnedToBottomRef.current = atBottom;
+    setShowScrollToBottom(!atBottom && el.scrollHeight > el.clientHeight + 80);
+  }, []);
+
+  const scrollFeedToBottom = useCallback(() => {
+    const el = feedRef.current;
+    if (!el) return;
+    isPinnedToBottomRef.current = true;
+    setShowScrollToBottom(false);
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+  }, []);
 
   const resolvedProviderId =
     aiProvider === 'auto'
@@ -536,7 +567,7 @@ export function AgentDrawer() {
     }
   };
 
-  const handleRun = async (overridePrompt?: string) => {
+  const handleRun = async (overridePrompt?: string, retryFromRun?: AgentRunCard) => {
     const text = (overridePrompt ?? prompt).trim();
     if (!text || getActiveRunningJob(sessionStateRef.current)) return;
     if (!isTauriRuntime()) {
@@ -546,17 +577,26 @@ export function AgentDrawer() {
 
     if (!(await flushActiveEditor())) return;
 
+    const runTargetId = retryFromRun ? retryFromRun.targetId : activeId;
+    const runTargetType = retryFromRun ? retryFromRun.targetType : activeType;
+    const runTargetTitle = retryFromRun ? retryFromRun.targetTitle : targetTitle;
+    const runSelectedText = retryFromRun ? retryFromRun.selectedText : selectedText || undefined;
+    const runMode = retryFromRun ? retryFromRun.mode : aiMode;
+    const runBoundCwd = runTargetId ? aiWorkingDirs[runTargetId] ?? boundCwd : boundCwd;
+
     const now = Date.now();
     const curState = sessionStateRef.current;
     const threadId = curState.activeThreadId ?? uuidv7();
     const existingThread = curState.threadsById[threadId] ?? null;
-    const threadTitle = existingThread?.title || deriveThreadTitle(text, targetTitle);
+    const threadTitle = existingThread?.title || deriveThreadTitle(text, runTargetTitle);
     const resumeSessionId =
       resolvedProvider?.supports_resume && existingThread?.provider === resolvedProviderId
         ? existingThread.sessionId
         : null;
 
     setHistoryOpen(false);
+    isPinnedToBottomRef.current = true;
+    setShowScrollToBottom(false);
 
     const runId = uuidv7();
     const card: AgentRunCard = {
@@ -569,12 +609,12 @@ export function AgentDrawer() {
       modelLabel: effectiveEffort
         ? `${effectiveModelLabel} · ${formatEffortLabel(effectiveEffort, locale)}`
         : effectiveModelLabel,
-      mode: aiMode,
+      mode: runMode,
       prompt: text,
-      targetId: activeId,
-      targetType: activeType,
-      targetTitle,
-      selectedText: selectedText || undefined,
+      targetId: runTargetId,
+      targetType: runTargetType,
+      targetTitle: runTargetTitle,
+      selectedText: runSelectedText,
       status: 'running',
       text: '',
       tools: [],
@@ -595,9 +635,9 @@ export function AgentDrawer() {
         provider: resolvedProviderId,
         model: aiModel,
         effort: effectiveEffort,
-        targetId: activeId,
-        targetType: activeType,
-        targetTitle,
+        targetId: runTargetId,
+        targetType: runTargetType,
+        targetTitle: runTargetTitle,
         run: card,
         now,
       });
@@ -605,8 +645,15 @@ export function AgentDrawer() {
       return reg.state;
     });
 
-    setPrompt('');
-    if (selectedText) setSelectedText('');
+    const runExtraContexts = retryFromRun
+      ? []
+      : extraContexts.map((c) => ({ id: c.id, title: c.title, item_type: c.type }));
+
+    if (!retryFromRun) {
+      setPrompt('');
+      setExtraContexts([]);
+      if (selectedText) setSelectedText('');
+    }
 
     if (createdThread) {
       void persistThreadRuntime(createdThread);
@@ -618,15 +665,16 @@ export function AgentDrawer() {
         provider: resolvedProviderId,
         custom_command: resolvedProviderId === 'custom' ? aiCustomCommand : null,
         prompt: text,
-        mode: aiMode,
+        mode: runMode,
         session_id: resumeSessionId,
-        page_id: activeType === 'page' ? activeId : null,
-        db_id: activeType === 'database' ? activeId : null,
-        page_title: targetTitle,
+        page_id: runTargetType === 'page' ? runTargetId : null,
+        db_id: runTargetType === 'database' ? runTargetId : null,
+        page_title: runTargetTitle,
         selected_text: card.selectedText ?? null,
-        working_dir: boundCwd || null,
+        working_dir: runBoundCwd || null,
         model: aiModel || null,
         effort: effectiveEffort || null,
+        extra_contexts: runExtraContexts,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -694,6 +742,34 @@ export function AgentDrawer() {
     } finally {
       setUndoingRunId(null);
     }
+  };
+
+  const handleReplaceSelection = async (ownerThreadId: string, run: AgentRunCard) => {
+    if (!run.selectedText?.trim() || !run.text.trim() || run.inserted) return;
+    const editorActions = useWorkspaceStore.getState().editorActions;
+    const replaced = editorActions?.replaceSelection?.(run.selectedText, run.text.trim()) ?? false;
+    if (!replaced) {
+      showToast(
+        locale === 'zh'
+          ? '未在当前页面定位到原选区文本，可改用「追加到当前页」或复制'
+          : 'Original selection not found on current page; try Append or Copy',
+      );
+      return;
+    }
+    let updatedThread: AgentThreadRuntime | null = null;
+    commitSessionState((prev) => {
+      const patched = patchRunInThread(prev, ownerThreadId, run.id, (r) => ({
+        ...r,
+        inserted: true,
+        updatedAt: Date.now(),
+      }));
+      updatedThread = patched.thread;
+      return patched.state;
+    });
+    if (updatedThread) {
+      void persistThreadRuntime(updatedThread);
+    }
+    showToast(locale === 'zh' ? '已替换原选区（支持 ⌘Z 撤销）' : 'Replaced original selection');
   };
 
   const handleInsertDraft = async (ownerThreadId: string, run: AgentRunCard) => {
@@ -850,7 +926,8 @@ export function AgentDrawer() {
         />
       ) : (
         <>
-          <div ref={feedRef} className="agent-feed">
+          <div className="agent-feed-wrap">
+            <div ref={feedRef} className="agent-feed" onScroll={handleFeedScroll}>
             {sessionState.activeThreadId &&
               persistErrorMap[sessionState.activeThreadId] &&
               activeThread && (
@@ -946,6 +1023,7 @@ export function AgentDrawer() {
                     key={run.id}
                     locale={locale}
                     run={run}
+                    activeId={activeId}
                     activeType={activeType}
                     toolsOpen={Boolean(expandedTools[run.id])}
                     copied={copiedRunId === run.id}
@@ -956,13 +1034,26 @@ export function AgentDrawer() {
                       setExpandedTools((prev) => ({ ...prev, [run.id]: !prev[run.id] }))
                     }
                     onCopy={() => void handleCopyReply(run)}
-                    onRetry={() => void handleRun(run.prompt)}
+                    onRetry={() => void handleRun(run.prompt, run)}
                     onInsertDraft={() => void handleInsertDraft(ownerTid, run)}
+                    onReplaceSelection={() => void handleReplaceSelection(ownerTid, run)}
                     onUndoRun={() => void handleUndoRun(ownerTid, run)}
                     onSelectAffectedItem={(id, itemType) => void selectItem(id, itemType)}
                   />
                 );
               })
+            )}
+            </div>
+            {showScrollToBottom && (
+              <button
+                type="button"
+                className="agent-scroll-bottom-btn"
+                title={locale === 'zh' ? '回到底部' : 'Scroll to latest'}
+                aria-label={locale === 'zh' ? '回到底部' : 'Scroll to latest'}
+                onClick={scrollFeedToBottom}
+              >
+                <ArrowDown size={13} />
+              </button>
             )}
           </div>
 
@@ -973,6 +1064,8 @@ export function AgentDrawer() {
             activeType={activeType}
             targetTitle={targetTitle}
             targetIcon={targetIcon}
+            navItems={navItems}
+            extraContexts={extraContexts}
             boundCwd={boundCwd}
             showCwdInput={showCwdInput}
             cwdDraft={cwdDraft}
@@ -988,6 +1081,14 @@ export function AgentDrawer() {
             aiEffort={aiEffort}
             probeResults={aiProbeResults}
             probingProvider={probingProvider}
+            onAddExtraContext={(chip) =>
+              setExtraContexts((prev) =>
+                prev.some((x) => x.id === chip.id) ? prev : [...prev, chip],
+              )
+            }
+            onRemoveExtraContext={(id) =>
+              setExtraContexts((prev) => prev.filter((x) => x.id !== id))
+            }
             onToggleCwdInput={() => setShowCwdInput((v) => !v)}
             onChangeCwdDraft={setCwdDraft}
             onSaveCwd={() => {

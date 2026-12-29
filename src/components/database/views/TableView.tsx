@@ -11,6 +11,7 @@ import {
   Check,
   CheckSquare,
   CircleChevronDown,
+  Columns2,
   Copy,
   Eraser,
   ExternalLink,
@@ -19,6 +20,7 @@ import {
   Link2,
   Maximize2,
   Minus,
+  Pencil,
   Plus,
   RotateCcw,
   Settings2,
@@ -216,12 +218,15 @@ interface TableViewProps {
   rows: HydratedRow[];
   sorts: SortRule[];
   columnWidths: Record<string, number>;
+  autoFocusRowId?: string | null;
+  onAutoFocusHandled?: () => void;
   onUpdateColumnWidths: (widths: Record<string, number>) => void;
   onSetSort: (propId: string, dir: 'asc' | 'desc' | null) => void;
   onInsertRow: (rank?: string) => void;
   onDuplicateRows: (rows: HydratedRow[]) => void;
   onUpdateRowTitle: (row: HydratedRow, newTitle: string) => void;
   onUpdateCell: (blockId: string, propId: string, val: PropertyValueInput) => void;
+  onBatchUpdateCells?: (blockIds: string[], propId: string, val: PropertyValueInput) => void;
   onUpdateRelations: (
     blockId: string,
     propId: string,
@@ -256,12 +261,15 @@ export function TableView({
   rows,
   sorts,
   columnWidths,
+  autoFocusRowId,
+  onAutoFocusHandled,
   onUpdateColumnWidths,
   onSetSort,
   onInsertRow,
   onDuplicateRows,
   onUpdateRowTitle,
   onUpdateCell,
+  onBatchUpdateCells,
   onUpdateRelations,
   onDeleteRows,
   onAddProperty,
@@ -269,11 +277,18 @@ export function TableView({
   onDeleteProperty,
 }: TableViewProps) {
   const selectItem = useWorkspaceStore((s) => s.selectItem);
-  const { t } = useI18n();
+  const openInSplit = useWorkspaceStore((s) => s.openInSplit);
+  const { locale, t } = useI18n();
   const [hoveredRowId, setHoveredRowId] = useState<string | null>(null);
   const [headerHovered, setHeaderHovered] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const lastClickedRowIdxRef = useRef<number | null>(null);
+  const [batchEditOpen, setBatchEditOpen] = useState(false);
+  const [batchPropId, setBatchPropId] = useState<string>('');
+  const [batchTextVal, setBatchTextVal] = useState('');
+  const [batchDateVal, setBatchDateVal] = useState('');
+  const [batchMultiVals, setBatchMultiVals] = useState<string[]>([]);
+  const skipNextBlurCommitRef = useRef<string | null>(null);
 
   const [menu, setMenu] = useState<TableMenuState | null>(null);
   const [confirmColId, setConfirmColId] = useState<string | null>(null);
@@ -301,6 +316,85 @@ export function TableView({
       resizeCleanupRef.current?.();
     };
   }, []);
+
+  // 新建记录后自动聚焦到标题输入框并选中默认文本，支持连续键盘录入
+  useEffect(() => {
+    if (!autoFocusRowId) return;
+    const rowEl = tableRef.current?.querySelector(
+      `tbody tr[data-row-id="${CSS.escape(autoFocusRowId)}"] .title-cell input`,
+    ) as HTMLInputElement | null;
+    if (!rowEl) return;
+    rowEl.focus();
+    rowEl.select();
+    onAutoFocusHandled?.();
+  }, [autoFocusRowId, rows, onAutoFocusHandled]);
+
+  const batchEditableProps = propertyDefs.filter(
+    (p) => p.prop_type !== 'relation' && p.prop_type !== 'rollup' && p.prop_type !== 'formula',
+  );
+  const activeBatchProp =
+    batchEditableProps.find((p) => p.id === batchPropId) ?? batchEditableProps[0] ?? null;
+
+  useEffect(() => {
+    if (selectedIds.size === 0) setBatchEditOpen(false);
+  }, [selectedIds.size]);
+
+  const focusCellAt = (targetRowIdx: number, targetColIdx: number) => {
+    const targetRow = rows[targetRowIdx];
+    if (!targetRow || !tableRef.current) return;
+    const tr = tableRef.current.querySelector(
+      `tbody tr[data-row-id="${CSS.escape(targetRow.block.id)}"]`,
+    );
+    if (!tr) return;
+    const tds = tr.querySelectorAll('td');
+    const td = tds[targetColIdx];
+    if (!td) return;
+    const focusable = td.querySelector<HTMLElement>(
+      'input:not([type="hidden"]), select, button, [tabindex="0"]',
+    );
+    if (focusable) {
+      focusable.focus();
+      if (focusable instanceof HTMLInputElement && focusable.type !== 'checkbox') {
+        focusable.select();
+      }
+    }
+  };
+
+  const handleCellGridKeyDown = (
+    e: React.KeyboardEvent,
+    rowIndex: number,
+    colIndex: number,
+  ) => {
+    if (e.nativeEvent.isComposing) return;
+    const totalCols = propertyDefs.length + 1; // 0 = title, 1..N = props
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const delta = e.shiftKey ? -1 : 1;
+      let nextCol = colIndex + delta;
+      let nextRow = rowIndex;
+      if (nextCol >= totalCols) {
+        nextCol = 0;
+        nextRow += 1;
+      } else if (nextCol < 0) {
+        nextCol = totalCols - 1;
+        nextRow -= 1;
+      }
+      if (nextRow >= 0 && nextRow < rows.length) {
+        if (document.activeElement instanceof HTMLInputElement) {
+          document.activeElement.blur();
+        }
+        window.requestAnimationFrame(() => focusCellAt(nextRow, nextCol));
+      }
+    } else if (e.key === 'Enter' && colIndex > 0) {
+      if (e.target instanceof HTMLInputElement && e.target.type !== 'checkbox') {
+        e.preventDefault();
+        e.target.blur();
+        if (rowIndex + 1 < rows.length) {
+          window.requestAnimationFrame(() => focusCellAt(rowIndex + 1, colIndex));
+        }
+      }
+    }
+  };
 
   // 行集合变更时自动清理已不存在的选中 ID
   useEffect(() => {
@@ -812,7 +906,39 @@ export function TableView({
                         defaultValue={String(
                           (row.block.content as { title?: string }).title || row.block.plain_text,
                         )}
+                        onKeyDown={(e) => {
+                          if (e.nativeEvent.isComposing) return;
+                          if (e.key === 'Escape') {
+                            e.preventDefault();
+                            skipNextBlurCommitRef.current = row.block.id;
+                            e.currentTarget.value = String(
+                              (row.block.content as { title?: string }).title || row.block.plain_text,
+                            );
+                            e.currentTarget.blur();
+                            return;
+                          }
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            const v = e.currentTarget.value.trim();
+                            if (v !== row.block.plain_text) {
+                              onUpdateRowTitle(row, v || t.untitled);
+                            }
+                            skipNextBlurCommitRef.current = row.block.id;
+                            e.currentTarget.blur();
+                            if (rowIndex + 1 < rows.length) {
+                              window.requestAnimationFrame(() => focusCellAt(rowIndex + 1, 0));
+                            } else {
+                              onInsertRow();
+                            }
+                            return;
+                          }
+                          handleCellGridKeyDown(e, rowIndex, 0);
+                        }}
                         onBlur={(e) => {
+                          if (skipNextBlurCommitRef.current === row.block.id) {
+                            skipNextBlurCommitRef.current = null;
+                            return;
+                          }
                           const v = e.target.value.trim();
                           if (v !== row.block.plain_text) {
                             onUpdateRowTitle(row, v || t.untitled);
@@ -820,24 +946,36 @@ export function TableView({
                         }}
                       />
                       {isHovered && (
-                        <button
-                          type="button"
-                          className="open-row-btn"
-                          title={t.openRowTooltip}
-                          onClick={() => void selectItem(row.block.id, 'page')}
-                        >
-                          <ExternalLink size={12} /> {t.openRow}
-                        </button>
+                        <div className="row-hover-actions">
+                          <button
+                            type="button"
+                            className="open-row-btn"
+                            title={locale === 'zh' ? '在右侧预览' : 'Preview on right'}
+                            aria-label={locale === 'zh' ? '在右侧预览' : 'Preview on right'}
+                            onClick={() => void openInSplit(row.block.id, 'page', 'right')}
+                          >
+                            <Columns2 size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className="open-row-btn"
+                            title={t.openRowTooltip}
+                            onClick={() => void selectItem(row.block.id, 'page')}
+                          >
+                            <ExternalLink size={12} /> {t.openRow}
+                          </button>
+                        </div>
                       )}
                     </div>
                     {renderResizeHandle('$title', null, t.colTitle, false)}
                   </td>
 
-                  {propertyDefs.map((prop) => (
+                  {propertyDefs.map((prop, propIdx) => (
                     <td
                       key={prop.id}
                       className={prop.prop_type === 'relation' ? 'td-relation' : undefined}
                       onContextMenu={(e) => openRowMenu(e, rowIndex, row, prop)}
+                      onKeyDown={(e) => handleCellGridKeyDown(e, rowIndex, propIdx + 1)}
                     >
                       <PropertyCell
                         prop={prop}
@@ -900,6 +1038,243 @@ export function TableView({
               <span>{t.tableSelectedLabel}</span>
             </span>
             <span className="db-selection-dock-sep" />
+            {onBatchUpdateCells && batchEditableProps.length > 0 && (
+              <div className="db-batch-edit-anchor">
+                <button
+                  type="button"
+                  className={`db-dock-btn ${batchEditOpen ? 'is-active' : ''}`}
+                  onClick={() => {
+                    if (!batchEditOpen && activeBatchProp) {
+                      setBatchPropId(activeBatchProp.id);
+                      setBatchTextVal('');
+                      setBatchDateVal('');
+                      setBatchMultiVals([]);
+                    }
+                    setBatchEditOpen((v) => !v);
+                  }}
+                >
+                  <Pencil size={13} />
+                  <span>{locale === 'zh' ? '编辑属性' : 'Edit property'}</span>
+                </button>
+                {batchEditOpen && activeBatchProp && (
+                  <div
+                    className="db-batch-popover"
+                    onMouseDown={(e) => e.stopPropagation()}
+                  >
+                    <div className="db-batch-popover-head">
+                      <select
+                        className="db-batch-prop-select"
+                        value={activeBatchProp.id}
+                        onChange={(e) => {
+                          setBatchPropId(e.target.value);
+                          setBatchTextVal('');
+                          setBatchDateVal('');
+                          setBatchMultiVals([]);
+                        }}
+                      >
+                        {batchEditableProps.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="db-batch-clear-btn"
+                        onClick={() => {
+                          onBatchUpdateCells(Array.from(selectedIds), activeBatchProp.id, {
+                            kind: 'empty',
+                          });
+                          setBatchEditOpen(false);
+                        }}
+                      >
+                        {locale === 'zh' ? '清空' : 'Clear'}
+                      </button>
+                    </div>
+
+                    {activeBatchProp.prop_type === 'select' && (
+                      <div className="db-batch-options">
+                        {(activeBatchProp.config.options ?? []).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            className="db-batch-opt-chip"
+                            onClick={() => {
+                              onBatchUpdateCells(Array.from(selectedIds), activeBatchProp.id, {
+                                kind: 'text',
+                                val: opt.id,
+                              });
+                              setBatchEditOpen(false);
+                            }}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {activeBatchProp.prop_type === 'multi_select' && (
+                      <div className="db-batch-body">
+                        <div className="db-batch-options">
+                          {(activeBatchProp.config.options ?? []).map((opt) => {
+                            const active = batchMultiVals.includes(opt.id);
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                className={`db-batch-opt-chip ${active ? 'is-selected' : ''}`}
+                                onClick={() =>
+                                  setBatchMultiVals((prev) =>
+                                    prev.includes(opt.id)
+                                      ? prev.filter((x) => x !== opt.id)
+                                      : [...prev, opt.id],
+                                  )
+                                }
+                              >
+                                {active && <Check size={11} />}
+                                <span>{opt.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <button
+                          type="button"
+                          className="db-batch-apply-btn"
+                          onClick={() => {
+                            onBatchUpdateCells(Array.from(selectedIds), activeBatchProp.id, {
+                              kind: 'multi_select',
+                              val: batchMultiVals,
+                            });
+                            setBatchEditOpen(false);
+                          }}
+                        >
+                          {locale === 'zh'
+                            ? `应用到 ${selectedIds.size} 条`
+                            : `Apply to ${selectedIds.size}`}
+                        </button>
+                      </div>
+                    )}
+
+                    {activeBatchProp.prop_type === 'checkbox' && (
+                      <div className="db-batch-options">
+                        <button
+                          type="button"
+                          className="db-batch-opt-chip"
+                          onClick={() => {
+                            onBatchUpdateCells(Array.from(selectedIds), activeBatchProp.id, {
+                              kind: 'checkbox',
+                              val: true,
+                            });
+                            setBatchEditOpen(false);
+                          }}
+                        >
+                          {locale === 'zh' ? '全部勾选' : 'Check all'}
+                        </button>
+                        <button
+                          type="button"
+                          className="db-batch-opt-chip"
+                          onClick={() => {
+                            onBatchUpdateCells(Array.from(selectedIds), activeBatchProp.id, {
+                              kind: 'checkbox',
+                              val: false,
+                            });
+                            setBatchEditOpen(false);
+                          }}
+                        >
+                          {locale === 'zh' ? '取消勾选' : 'Uncheck all'}
+                        </button>
+                      </div>
+                    )}
+
+                    {activeBatchProp.prop_type === 'date' && (
+                      <div className="db-batch-inline-form">
+                        <input
+                          type="date"
+                          className="db-batch-input"
+                          value={batchDateVal}
+                          onChange={(e) => setBatchDateVal(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="db-batch-apply-btn"
+                          disabled={!batchDateVal}
+                          onClick={() => {
+                            const [y, m, d] = batchDateVal.split('-').map(Number);
+                            if (y && m && d) {
+                              const ms = Date.UTC(y, m - 1, d);
+                              onBatchUpdateCells(Array.from(selectedIds), activeBatchProp.id, {
+                                kind: 'date',
+                                val: { start_ms: ms, end_ms: null },
+                              });
+                              setBatchEditOpen(false);
+                            }
+                          }}
+                        >
+                          {locale === 'zh' ? '应用' : 'Apply'}
+                        </button>
+                      </div>
+                    )}
+
+                    {(activeBatchProp.prop_type === 'text' ||
+                      activeBatchProp.prop_type === 'url' ||
+                      activeBatchProp.prop_type === 'number') && (
+                      <div className="db-batch-inline-form">
+                        <input
+                          type={activeBatchProp.prop_type === 'number' ? 'number' : 'text'}
+                          className="db-batch-input"
+                          placeholder={locale === 'zh' ? '输入目标值…' : 'Enter value…'}
+                          value={batchTextVal}
+                          onChange={(e) => setBatchTextVal(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              if (activeBatchProp.prop_type === 'number') {
+                                const num = Number(batchTextVal);
+                                if (Number.isFinite(num) && batchTextVal.trim() !== '') {
+                                  onBatchUpdateCells(Array.from(selectedIds), activeBatchProp.id, {
+                                    kind: 'number',
+                                    val: num,
+                                  });
+                                  setBatchEditOpen(false);
+                                }
+                              } else {
+                                onBatchUpdateCells(Array.from(selectedIds), activeBatchProp.id, {
+                                  kind: 'text',
+                                  val: batchTextVal,
+                                });
+                                setBatchEditOpen(false);
+                              }
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="db-batch-apply-btn"
+                          onClick={() => {
+                            if (activeBatchProp.prop_type === 'number') {
+                              const num = Number(batchTextVal);
+                              if (!Number.isFinite(num) || batchTextVal.trim() === '') return;
+                              onBatchUpdateCells(Array.from(selectedIds), activeBatchProp.id, {
+                                kind: 'number',
+                                val: num,
+                              });
+                            } else {
+                              onBatchUpdateCells(Array.from(selectedIds), activeBatchProp.id, {
+                                kind: 'text',
+                                val: batchTextVal,
+                              });
+                            }
+                            setBatchEditOpen(false);
+                          }}
+                        >
+                          {locale === 'zh' ? '应用' : 'Apply'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
             <button
               type="button"
               className="db-dock-btn"
@@ -1123,6 +1498,18 @@ export function TableView({
                 >
                   <ExternalLink size={ICON_SIZE.sm} />
                   <span>{t.ctxOpenRow}</span>
+                </button>
+                <button
+                  type="button"
+                  className="kerno-ctx-item"
+                  onClick={() => {
+                    const id = menu.row.block.id;
+                    closeMenu();
+                    void openInSplit(id, 'page', 'right');
+                  }}
+                >
+                  <Columns2 size={ICON_SIZE.sm} />
+                  <span>{locale === 'zh' ? '在右侧预览' : 'Preview on right'}</span>
                 </button>
                 <button
                   type="button"

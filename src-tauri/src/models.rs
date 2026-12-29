@@ -487,6 +487,13 @@ pub struct AgentApiKeyStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentContextRef {
+    pub id: String,
+    pub title: String,
+    pub item_type: String, // "page" | "database"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentRunRequest {
     pub run_id: Option<String>,
     pub provider: String,
@@ -502,6 +509,8 @@ pub struct AgentRunRequest {
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
+    #[serde(default)]
+    pub extra_contexts: Vec<AgentContextRef>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -513,10 +522,22 @@ pub struct AgentAffectedItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentChangeDiff {
+    pub container_id: String,
+    pub container_title: String,
+    pub kind: String, // "added" | "updated" | "deleted" | "property"
+    pub label: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentRunChanges {
     pub tx_ids: Vec<String>,
     pub op_count: usize,
     pub affected_items: Vec<AgentAffectedItem>,
+    #[serde(default)]
+    pub diffs: Vec<AgentChangeDiff>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

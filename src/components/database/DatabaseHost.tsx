@@ -205,6 +205,7 @@ export function DatabaseHost({
   const [boardPerColLimit, setBoardPerColLimit] = useState(30);
   const [calendarLimit, setCalendarLimit] = useState(300);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [autoFocusRowId, setAutoFocusRowId] = useState<string | null>(null);
 
   // 切换数据库或视图时重置分页上限
   useEffect(() => {
@@ -516,7 +517,9 @@ export function DatabaseHost({
         value: initialProp.value,
       });
     }
+    setAutoFocusRowId(rowId);
     await mutateDb(ops, true);
+    return rowId;
   };
 
   const handleDuplicateRows = async (targetRows: HydratedRow[]) => {
@@ -1058,6 +1061,8 @@ export function DatabaseHost({
               rows={tableData?.rows ?? []}
               sorts={activeSorts}
               columnWidths={activeView?.config.column_widths ?? EMPTY_COLUMN_WIDTHS}
+              autoFocusRowId={autoFocusRowId}
+              onAutoFocusHandled={() => setAutoFocusRowId(null)}
               onUpdateColumnWidths={(column_widths) => updateActiveViewConfig({ column_widths })}
               onSetSort={(propId, dir) =>
                 updateActiveViewConfig({ sorts: dir ? [{ prop_id: propId, dir }] : [] })
@@ -1085,6 +1090,18 @@ export function DatabaseHost({
               onUpdateCell={(blockId, propId, val) =>
                 void mutateDb(
                   [{ op: 'set_property_value', block_id: blockId, db_id: dbId, prop_id: propId, value: val }],
+                  true,
+                )
+              }
+              onBatchUpdateCells={(blockIds, propId, val) =>
+                void mutateDb(
+                  blockIds.map((block_id) => ({
+                    op: 'set_property_value' as const,
+                    block_id,
+                    db_id: dbId,
+                    prop_id: propId,
+                    value: val,
+                  })),
                   true,
                 )
               }

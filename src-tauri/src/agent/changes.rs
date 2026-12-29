@@ -8,9 +8,103 @@ use crate::db::{query_max_op_seq, AppState};
 use crate::hlc::format_agent_device_id;
 use crate::markdown_io::parse_markdown_to_block_ops;
 use crate::models::{
-    AgentAffectedItem, AgentRunChanges, InsertDraftResult, UndoAgentRunResult,
+    AgentAffectedItem, AgentChangeDiff, AgentRunChanges, InsertDraftResult, UndoAgentRunResult,
 };
 use crate::mutation_engine::{apply_ops_in_tx, apply_ops_with_device};
+
+fn truncate_diff_text(raw: &str, max_chars: usize) -> String {
+    let compact = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = compact.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}…", head)
+    } else {
+        head
+    }
+}
+
+fn extract_block_summary_from_op(val: &Value) -> Option<String> {
+    let title = val
+        .get("content")
+        .and_then(|c| c.get("title"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let plain = val
+        .get("plain_text")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    title
+        .or(plain)
+        .map(|s| truncate_diff_text(s, 120))
+}
+
+fn format_prop_value_for_diff(val: &Value, opt_labels: &HashMap<String, String>) -> String {
+    let Some(kind) = val.get("kind").and_then(|v| v.as_str()) else {
+        return "（空）".to_string();
+    };
+    match kind {
+        "empty" => "（空）".to_string(),
+        "text" => {
+            let raw = val.get("val").and_then(|v| v.as_str()).unwrap_or("");
+            if raw.is_empty() {
+                "（空）".to_string()
+            } else {
+                truncate_diff_text(opt_labels.get(raw).map(|s| s.as_str()).unwrap_or(raw), 80)
+            }
+        }
+        "number" => val
+            .get("val")
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "（空）".to_string()),
+        "checkbox" => {
+            if val.get("val").and_then(|v| v.as_bool()).unwrap_or(false) {
+                "已勾选".to_string()
+            } else {
+                "未勾选".to_string()
+            }
+        }
+        "multi_select" => {
+            let items: Vec<String> = val
+                .get("val")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str())
+                        .map(|id| opt_labels.get(id).cloned().unwrap_or_else(|| id.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if items.is_empty() {
+                "（空）".to_string()
+            } else {
+                truncate_diff_text(&items.join(", "), 80)
+            }
+        }
+        "date" => {
+            let start = val
+                .get("val")
+                .and_then(|v| v.get("start_ms"))
+                .and_then(|v| v.as_i64())
+                .and_then(chrono::DateTime::from_timestamp_millis)
+                .map(|dt| dt.format("%Y-%m-%d").to_string())
+                .unwrap_or_default();
+            let end = val
+                .get("val")
+                .and_then(|v| v.get("end_ms"))
+                .and_then(|v| v.as_i64())
+                .and_then(chrono::DateTime::from_timestamp_millis)
+                .map(|dt| dt.format("%Y-%m-%d").to_string());
+            match (start.is_empty(), end) {
+                (true, _) => "（空）".to_string(),
+                (false, Some(e)) if e != start => format!("{} ~ {}", start, e),
+                (false, _) => start,
+            }
+        }
+        _ => truncate_diff_text(&val.to_string(), 80),
+    }
+}
 
 pub fn collect_run_changes(
     conn: &Connection,
@@ -25,6 +119,7 @@ pub fn collect_run_changes(
                 tx_ids: vec![],
                 op_count: 0,
                 affected_items: vec![],
+                diffs: vec![],
             },
         ));
     };
@@ -35,6 +130,7 @@ pub fn collect_run_changes(
                 tx_ids: vec![],
                 op_count: 0,
                 affected_items: vec![],
+                diffs: vec![],
             },
         ));
     }
@@ -43,10 +139,20 @@ pub fn collect_run_changes(
     let mut seen_tx: HashSet<String> = HashSet::new();
     let mut op_count: usize = 0;
     let mut container_ids: HashSet<String> = HashSet::new();
+    struct RawOpRecord {
+        entity_type: String,
+        entity_id: String,
+        op_type: String,
+        payload: Value,
+        inverse: Option<Value>,
+        container_id: String,
+    }
+    let mut raw_ops: Vec<RawOpRecord> = Vec::new();
 
     {
         let mut stmt = conn.prepare(
-            "SELECT o.tx_id, o.entity_id, o.payload, b.page_id, b.type, b.parent_id, p.type
+            "SELECT o.tx_id, o.entity_type, o.entity_id, o.op_type, o.payload, o.inverse_payload,
+                    b.page_id, b.type, b.parent_id, p.type
              FROM op_log o
              LEFT JOIN blocks b ON b.id = o.entity_id
              LEFT JOIN blocks p ON p.id = b.parent_id
@@ -58,41 +164,77 @@ pub fn collect_run_changes(
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
-                r.get::<_, Option<String>>(3)?,
-                r.get::<_, Option<String>>(4)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
                 r.get::<_, Option<String>>(5)?,
                 r.get::<_, Option<String>>(6)?,
+                r.get::<_, Option<String>>(7)?,
+                r.get::<_, Option<String>>(8)?,
+                r.get::<_, Option<String>>(9)?,
             ))
         })?;
 
         for row in rows {
-            let (tx_id, entity_id, payload_str, b_page_id, b_type, b_parent_id, p_type) = row?;
+            let (
+                tx_id,
+                entity_type,
+                entity_id,
+                op_type,
+                payload_str,
+                inverse_str,
+                b_page_id,
+                b_type,
+                b_parent_id,
+                p_type,
+            ) = row?;
             op_count += 1;
             if seen_tx.insert(tx_id.clone()) {
                 tx_ids.push(tx_id);
             }
+            let payload_val = serde_json::from_str::<Value>(&payload_str).unwrap_or(Value::Null);
+            let inverse_val = inverse_str
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok());
+
+            let mut resolved_container = String::new();
             if let Some(pid) = b_page_id {
-                container_ids.insert(pid);
+                container_ids.insert(pid.clone());
+                resolved_container = pid;
             }
             if b_type.as_deref() == Some("database") || b_type.as_deref() == Some("page") {
                 container_ids.insert(entity_id.clone());
+                resolved_container = entity_id.clone();
             }
             if p_type.as_deref() == Some("database") {
                 if let Some(dbid) = b_parent_id {
-                    container_ids.insert(dbid);
+                    container_ids.insert(dbid.clone());
+                    resolved_container = dbid;
                 }
             }
-            if let Ok(val) = serde_json::from_str::<Value>(&payload_str) {
-                for key in ["page_id", "db_id"] {
-                    if let Some(id) = val.get(key).and_then(|v| v.as_str()) {
-                        container_ids.insert(id.to_string());
+            for key in ["db_id", "page_id"] {
+                if let Some(id) = payload_val.get(key).and_then(|v| v.as_str()) {
+                    container_ids.insert(id.to_string());
+                    if resolved_container.is_empty() {
+                        resolved_container = id.to_string();
                     }
                 }
+            }
+
+            if raw_ops.len() < 120 {
+                raw_ops.push(RawOpRecord {
+                    entity_type,
+                    entity_id,
+                    op_type,
+                    payload: payload_val,
+                    inverse: inverse_val,
+                    container_id: resolved_container,
+                });
             }
         }
     }
 
     let mut affected_items: Vec<AgentAffectedItem> = Vec::new();
+    let mut container_titles: HashMap<String, String> = HashMap::new();
     {
         let mut stmt = conn.prepare(
             "SELECT id, type, content, plain_text FROM blocks
@@ -114,6 +256,11 @@ pub fn collect_run_changes(
                     .filter(|s| !s.is_empty())
                     .unwrap_or(&plain_text)
                     .to_string();
+                let final_title = if title.is_empty() {
+                    "无标题".to_string()
+                } else {
+                    title
+                };
                 let icon = c
                     .get("icon")
                     .and_then(|v| v.as_str())
@@ -123,13 +270,10 @@ pub fn collect_run_changes(
                         "icon:file-text"
                     })
                     .to_string();
+                container_titles.insert(id.clone(), final_title.clone());
                 affected_items.push(AgentAffectedItem {
                     id,
-                    title: if title.is_empty() {
-                        "无标题".to_string()
-                    } else {
-                        title
-                    },
+                    title: final_title,
                     icon,
                     item_type: btype,
                 });
@@ -138,12 +282,185 @@ pub fn collect_run_changes(
     }
     affected_items.sort_by(|a, b| a.title.cmp(&b.title));
 
+    // 生成人类可读的修改前后 Diff 摘要（最多保留 48 条，避免超大批量操作撑爆 UI）
+    let mut prop_meta_cache: HashMap<String, (String, HashMap<String, String>)> = HashMap::new();
+    let mut block_title_cache: HashMap<String, String> = HashMap::new();
+    let mut diffs: Vec<AgentChangeDiff> = Vec::new();
+
+    for rec in &raw_ops {
+        if diffs.len() >= 48 {
+            break;
+        }
+        let cid = rec.container_id.clone();
+        let ctitle = container_titles
+            .get(&cid)
+            .cloned()
+            .unwrap_or_else(|| "工作区".to_string());
+
+        if rec.entity_type == "block"
+            && (rec.op_type == "upsert" || rec.op_type == "upsert_block")
+        {
+            let after_txt = extract_block_summary_from_op(&rec.payload);
+            let btype = rec
+                .payload
+                .get("type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("paragraph");
+            let inv_op = rec
+                .inverse
+                .as_ref()
+                .and_then(|v| v.get("op"))
+                .and_then(|v| v.as_str());
+            if inv_op == Some("upsert_block") {
+                let before_txt = rec.inverse.as_ref().and_then(extract_block_summary_from_op);
+                if before_txt != after_txt && (before_txt.is_some() || after_txt.is_some()) {
+                    diffs.push(AgentChangeDiff {
+                        container_id: cid,
+                        container_title: ctitle,
+                        kind: "updated".to_string(),
+                        label: if btype == "page" || btype == "database" {
+                            "标题".to_string()
+                        } else {
+                            "内容".to_string()
+                        },
+                        before: before_txt,
+                        after: after_txt,
+                    });
+                }
+            } else if after_txt.is_some() {
+                diffs.push(AgentChangeDiff {
+                    container_id: cid,
+                    container_title: ctitle,
+                    kind: "added".to_string(),
+                    label: match btype {
+                        "page" => "新建页面".to_string(),
+                        "database" => "新建数据库".to_string(),
+                        "heading" => "新增标题".to_string(),
+                        "table" => "新增表格".to_string(),
+                        _ => "新增内容".to_string(),
+                    },
+                    before: None,
+                    after: after_txt,
+                });
+            }
+        } else if rec.entity_type == "block"
+            && (rec.op_type == "soft_delete" || rec.op_type == "soft_delete_block")
+        {
+            let before_txt = rec
+                .inverse
+                .as_ref()
+                .and_then(extract_block_summary_from_op)
+                .or_else(|| {
+                    conn.query_row(
+                        "SELECT plain_text FROM blocks WHERE id = ?1",
+                        params![rec.entity_id],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .ok()
+                    .map(|s| truncate_diff_text(&s, 120))
+                    .filter(|s| !s.is_empty())
+                });
+            if before_txt.is_some() {
+                diffs.push(AgentChangeDiff {
+                    container_id: cid,
+                    container_title: ctitle,
+                    kind: "deleted".to_string(),
+                    label: "删除块".to_string(),
+                    before: before_txt,
+                    after: None,
+                });
+            }
+        } else if rec.entity_type == "prop_val"
+            && (rec.op_type == "upsert" || rec.op_type == "set_property_value")
+        {
+            let block_id = rec
+                .payload
+                .get("block_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let prop_id = rec
+                .payload
+                .get("prop_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if block_id.is_empty() || prop_id.is_empty() {
+                continue;
+            }
+            let (prop_name, opt_labels) = prop_meta_cache
+                .entry(prop_id.to_string())
+                .or_insert_with(|| {
+                    let row = conn
+                        .query_row(
+                            "SELECT name, config FROM property_defs WHERE id = ?1",
+                            params![prop_id],
+                            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                        )
+                        .ok();
+                    if let Some((name, cfg_str)) = row {
+                        let mut opts = HashMap::new();
+                        if let Ok(cfg) = serde_json::from_str::<Value>(&cfg_str) {
+                            if let Some(arr) = cfg.get("options").and_then(|v| v.as_array()) {
+                                for o in arr {
+                                    if let (Some(oid), Some(lbl)) = (
+                                        o.get("id").and_then(|v| v.as_str()),
+                                        o.get("label").and_then(|v| v.as_str()),
+                                    ) {
+                                        opts.insert(oid.to_string(), lbl.to_string());
+                                    }
+                                }
+                            }
+                        }
+                        (name, opts)
+                    } else {
+                        ("属性".to_string(), HashMap::new())
+                    }
+                })
+                .clone();
+
+            let row_title = block_title_cache
+                .entry(block_id.to_string())
+                .or_insert_with(|| {
+                    conn.query_row(
+                        "SELECT plain_text FROM blocks WHERE id = ?1",
+                        params![block_id],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .ok()
+                    .map(|s| truncate_diff_text(&s, 40))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "记录".to_string())
+                })
+                .clone();
+
+            let before_val = rec
+                .inverse
+                .as_ref()
+                .and_then(|v| v.get("value"))
+                .map(|v| format_prop_value_for_diff(v, &opt_labels));
+            let after_val = rec
+                .payload
+                .get("value")
+                .map(|v| format_prop_value_for_diff(v, &opt_labels));
+            if before_val != after_val {
+                diffs.push(AgentChangeDiff {
+                    container_id: cid,
+                    container_title: ctitle,
+                    kind: "property".to_string(),
+                    label: format!("{} · {}", row_title, prop_name),
+                    before: before_val,
+                    after: after_val,
+                });
+            }
+        }
+    }
+
     Ok((
         after_seq,
         AgentRunChanges {
             tx_ids,
             op_count,
             affected_items,
+            diffs,
         },
     ))
 }
@@ -539,6 +856,11 @@ mod tests {
         assert!(after_seq > before_seq);
         assert_eq!(changes.tx_ids.len(), 1);
         assert_eq!(changes.op_count, 2);
+        assert_eq!(changes.diffs.len(), 2);
+        assert!(changes
+            .diffs
+            .iter()
+            .any(|d| d.kind == "added" && d.after.as_deref() == Some("测试正文")));
 
         let undone = undo_agent_run_txs(&state, run_id, &changes.tx_ids).unwrap();
         assert_eq!(undone.undone_tx_count, 1);

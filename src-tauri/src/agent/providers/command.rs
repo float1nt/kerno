@@ -72,6 +72,20 @@ pub fn build_prompt_envelope(req: &AgentRunRequest, kerno_bin: &str, data_dir: &
             lines.push(format!("- 当前选中文本：\n>>>\n{}\n<<<", trimmed));
         }
     }
+    if !req.extra_contexts.is_empty() {
+        lines.push(
+            "- 用户显式 `@` 引用的额外文档/数据库（请按需用 `kerno page get <id>` 或 `kerno db schema/query <id>` 查阅）："
+                .to_string(),
+        );
+        for ctx in &req.extra_contexts {
+            let kind_label = if ctx.item_type == "database" {
+                "数据库"
+            } else {
+                "页面"
+            };
+            lines.push(format!("  - [{}] {}（ID: `{}`）", kind_label, ctx.title, ctx.id));
+        }
+    }
 
     if !is_followup {
         if req.mode == "readonly" {

@@ -428,6 +428,12 @@ export interface AgentApiKeyStatus {
   source: 'kerno' | 'env' | 'dotenv' | 'none';
 }
 
+export interface AgentContextRef {
+  id: string;
+  title: string;
+  item_type: 'page' | 'database';
+}
+
 export interface AgentRunRequest {
   run_id?: string;
   provider: string;
@@ -442,6 +448,7 @@ export interface AgentRunRequest {
   working_dir?: string | null;
   model?: string | null;
   effort?: string | null;
+  extra_contexts?: AgentContextRef[];
 }
 
 export interface AgentAffectedItem {
@@ -451,10 +458,20 @@ export interface AgentAffectedItem {
   item_type: 'page' | 'database';
 }
 
+export interface AgentChangeDiff {
+  container_id: string;
+  container_title: string;
+  kind: 'added' | 'updated' | 'deleted' | 'property';
+  label: string;
+  before?: string | null;
+  after?: string | null;
+}
+
 export interface AgentRunChanges {
   tx_ids: string[];
   op_count: number;
   affected_items: AgentAffectedItem[];
+  diffs?: AgentChangeDiff[];
 }
 
 export interface AgentStreamEvent {

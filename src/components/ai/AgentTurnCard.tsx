@@ -1,10 +1,13 @@
+import { useState } from 'react';
 import {
   Check,
   ChevronDown,
   ChevronRight,
   Copy,
+  FileDiff,
   Loader2,
   Plus,
+  Replace,
   RotateCcw,
   RotateCw,
   Scissors,
@@ -18,6 +21,7 @@ import type { AgentRunCard } from './agentSessionState';
 export interface AgentTurnCardProps {
   locale: 'zh' | 'en';
   run: AgentRunCard;
+  activeId: string | null;
   activeType: 'page' | 'database';
   toolsOpen: boolean;
   copied: boolean;
@@ -28,6 +32,7 @@ export interface AgentTurnCardProps {
   onCopy: () => void;
   onRetry: () => void;
   onInsertDraft: () => void;
+  onReplaceSelection?: () => void;
   onUndoRun: () => void;
   onSelectAffectedItem: (id: string, itemType: 'page' | 'database') => void;
 }
@@ -35,6 +40,7 @@ export interface AgentTurnCardProps {
 export function AgentTurnCard({
   locale,
   run,
+  activeId,
   activeType,
   toolsOpen,
   copied,
@@ -45,14 +51,25 @@ export function AgentTurnCard({
   onCopy,
   onRetry,
   onInsertDraft,
+  onReplaceSelection,
   onUndoRun,
   onSelectAffectedItem,
 }: AgentTurnCardProps) {
+  const [diffsOpen, setDiffsOpen] = useState(false);
   const hasChanges = Boolean(run.changes && run.changes.tx_ids.length > 0);
+  const diffItems = run.changes?.diffs ?? [];
   const canInsertDraft =
     run.status !== 'running' &&
     run.text.trim().length > 0 &&
     activeType === 'page' &&
+    (!hasChanges || run.mode === 'readonly');
+  const canReplaceSelection =
+    Boolean(onReplaceSelection) &&
+    Boolean(run.selectedText?.trim()) &&
+    run.status !== 'running' &&
+    run.text.trim().length > 0 &&
+    activeType === 'page' &&
+    Boolean(activeId && (!run.targetId || run.targetId === activeId)) &&
     (!hasChanges || run.mode === 'readonly');
   const errorLines =
     run.errors.length > 0
@@ -164,6 +181,25 @@ export function AgentTurnCard({
                 <RotateCw size={11} />
                 <span>{locale === 'zh' ? '重试' : 'Retry'}</span>
               </button>
+              {canReplaceSelection && onReplaceSelection && (
+                <button
+                  type="button"
+                  className={`agent-turn-action-btn ${run.inserted ? 'done' : 'primary'}`}
+                  disabled={run.inserted || inserting}
+                  onClick={onReplaceSelection}
+                >
+                  {run.inserted ? <Check size={11} /> : <Replace size={11} />}
+                  <span>
+                    {run.inserted
+                      ? locale === 'zh'
+                        ? '已替换选区'
+                        : 'Replaced'
+                      : locale === 'zh'
+                        ? '替换原选区'
+                        : 'Replace selection'}
+                  </span>
+                </button>
+              )}
               {canInsertDraft && (
                 <button
                   type="button"
@@ -235,6 +271,47 @@ export function AgentTurnCard({
                         <span>{item.title}</span>
                       </button>
                     ))}
+                  </div>
+                )}
+                {diffItems.length > 0 && (
+                  <div className="agent-diff-section">
+                    <button
+                      type="button"
+                      className="agent-diff-toggle"
+                      onClick={() => setDiffsOpen((v) => !v)}
+                    >
+                      {diffsOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                      <FileDiff size={11} />
+                      <span>
+                        {locale === 'zh'
+                          ? `查看修改对比 (${diffItems.length})`
+                          : `View diff (${diffItems.length})`}
+                      </span>
+                    </button>
+                    {diffsOpen && (
+                      <div className="agent-diff-list">
+                        {diffItems.map((d, idx) => (
+                          <div key={idx} className="agent-diff-entry">
+                            <div className="agent-diff-entry-head">
+                              <span className="agent-diff-container">{d.container_title}</span>
+                              <span className="agent-diff-label">{d.label}</span>
+                            </div>
+                            {d.before && (
+                              <div className="agent-diff-line is-del">
+                                <span className="agent-diff-sign">-</span>
+                                <span>{d.before}</span>
+                              </div>
+                            )}
+                            {d.after && (
+                              <div className="agent-diff-line is-add">
+                                <span className="agent-diff-sign">+</span>
+                                <span>{d.after}</span>
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

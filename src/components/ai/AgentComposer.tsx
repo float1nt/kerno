@@ -1,7 +1,8 @@
-import type { RefObject } from 'react';
+import { useMemo, useState, type RefObject } from 'react';
 import {
   AlertCircle,
   ArrowUp,
+  AtSign,
   Check,
   Eye,
   FolderOpen,
@@ -10,13 +11,20 @@ import {
   Square,
   X,
 } from 'lucide-react';
-import type { AgentMode, AgentProbeResult, AgentProviderInfo } from '../../../shared/types';
+import type { AgentMode, AgentProbeResult, AgentProviderInfo, NavItem } from '../../../shared/types';
 import { BlockIcon } from '../icons/BlockIcon';
 import {
   ModelSelectorPopover,
   shortProviderName,
   type ProviderVisualStatus,
 } from './ModelSelectorPopover';
+
+export interface ExtraContextChip {
+  id: string;
+  title: string;
+  icon: string;
+  type: 'page' | 'database';
+}
 
 export interface AgentComposerProps {
   locale: 'zh' | 'en';
@@ -25,6 +33,8 @@ export interface AgentComposerProps {
   activeType: 'page' | 'database';
   targetTitle: string;
   targetIcon: string;
+  navItems: NavItem[];
+  extraContexts: ExtraContextChip[];
   boundCwd: string;
   showCwdInput: boolean;
   cwdDraft: string;
@@ -40,6 +50,8 @@ export interface AgentComposerProps {
   aiEffort: string;
   probeResults: Record<string, AgentProbeResult>;
   probingProvider: string | null;
+  onAddExtraContext: (item: ExtraContextChip) => void;
+  onRemoveExtraContext: (id: string) => void;
   onToggleCwdInput: () => void;
   onChangeCwdDraft: (val: string) => void;
   onSaveCwd: () => void;
@@ -63,6 +75,8 @@ export function AgentComposer({
   activeType,
   targetTitle,
   targetIcon,
+  navItems,
+  extraContexts,
   boundCwd,
   showCwdInput,
   cwdDraft,
@@ -78,6 +92,8 @@ export function AgentComposer({
   aiEffort,
   probeResults,
   probingProvider,
+  onAddExtraContext,
+  onRemoveExtraContext,
   onToggleCwdInput,
   onChangeCwdDraft,
   onSaveCwd,
@@ -93,6 +109,59 @@ export function AgentComposer({
   onSend,
   onCancel,
 }: AgentComposerProps) {
+  const [mentionRange, setMentionRange] = useState<{ start: number; end: number; query: string } | null>(null);
+  const [mentionIdx, setMentionIdx] = useState(0);
+
+  const mentionCandidates = useMemo(() => {
+    if (!mentionRange) return [];
+    const q = mentionRange.query.trim().toLowerCase();
+    const existingIds = new Set<string>([
+      ...(activeId ? [activeId] : []),
+      ...extraContexts.map((c) => c.id),
+    ]);
+    return navItems
+      .filter((n) => !existingIds.has(n.id))
+      .filter((n) => !q || n.title.toLowerCase().includes(q))
+      .slice(0, 8);
+  }, [mentionRange, navItems, activeId, extraContexts]);
+
+  const detectMentionAtCursor = (val: string, cursor: number) => {
+    const prefix = val.slice(0, cursor);
+    const match = /(?:^|[\s\n])@([^\s@\n]*)$/.exec(prefix);
+    if (!match) {
+      setMentionRange(null);
+      return;
+    }
+    const query = match[1] ?? '';
+    const start = cursor - query.length - 1;
+    setMentionRange({ start, end: cursor, query });
+    setMentionIdx(0);
+  };
+
+  const applyMentionPick = (item: NavItem) => {
+    onAddExtraContext({
+      id: item.id,
+      title: item.title,
+      icon: item.icon,
+      type: item.type,
+    });
+    if (mentionRange) {
+      const before = prompt.slice(0, mentionRange.start);
+      const after = prompt.slice(mentionRange.end);
+      const next = `${before}@${item.title} ${after.replace(/^\s+/, '')}`;
+      onChangePrompt(next);
+      setMentionRange(null);
+      window.setTimeout(() => {
+        const el = textareaRef.current;
+        if (el) {
+          const pos = before.length + item.title.length + 2;
+          el.focus();
+          el.setSelectionRange(pos, pos);
+        }
+      }, 0);
+    }
+  };
+
   return (
     <div className="agent-composer-wrap">
       {(resolvedStatus.tone === 'warn' || resolvedStatus.tone === 'error') && (
@@ -160,6 +229,21 @@ export function AgentComposer({
             </span>
           </button>
 
+          {extraContexts.map((ctx) => (
+            <span key={ctx.id} className="agent-ctx-pill active" title={ctx.title}>
+              <AtSign size={10} />
+              <BlockIcon icon={ctx.icon} fallback={ctx.type} size={11} />
+              <span>{ctx.title}</span>
+              <button
+                type="button"
+                className="agent-ctx-pill-x"
+                onClick={() => onRemoveExtraContext(ctx.id)}
+              >
+                <X size={10} />
+              </button>
+            </span>
+          ))}
+
           {selectedText && (
             <span className="agent-ctx-pill active" title={selectedText}>
               <Scissors size={11} />
@@ -199,22 +283,83 @@ export function AgentComposer({
           </div>
         )}
 
+        {mentionRange && mentionCandidates.length > 0 && (
+          <div className="agent-mention-popover" role="listbox">
+            {mentionCandidates.map((item, idx) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`agent-mention-item ${idx === mentionIdx ? 'active' : ''}`}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  applyMentionPick(item);
+                }}
+              >
+                <BlockIcon icon={item.icon} fallback={item.type} size={13} />
+                <span className="agent-mention-title">{item.title}</span>
+                <span className="agent-mention-kind">
+                  {item.type === 'database'
+                    ? locale === 'zh'
+                      ? '数据库'
+                      : 'DB'
+                    : locale === 'zh'
+                      ? '页面'
+                      : 'Page'}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+
         <textarea
           ref={textareaRef}
           className="agent-composer-textarea"
           rows={2}
           placeholder={
-            locale === 'zh'
-              ? '描述要做的修改或提问…（Enter 发送，Shift+Enter 换行）'
-              : 'Ask or edit with your local AI… (Enter to send)'
+            isBusy
+              ? locale === 'zh'
+                ? '正在生成回复，可提前输入下一条指令…'
+                : 'Generating… you can draft your next prompt here'
+              : locale === 'zh'
+                ? '描述要做的修改或提问…（输入 @ 引用其他页面或数据库）'
+                : 'Ask or edit with your local AI… (type @ to reference pages/DBs)'
           }
           value={prompt}
-          disabled={isBusy}
-          onChange={(e) => onChangePrompt(e.target.value)}
+          onChange={(e) => {
+            const val = e.target.value;
+            onChangePrompt(val);
+            detectMentionAtCursor(val, e.target.selectionStart ?? val.length);
+          }}
+          onBlur={() => {
+            window.setTimeout(() => setMentionRange(null), 120);
+          }}
           onKeyDown={(e) => {
+            if (mentionRange && mentionCandidates.length > 0) {
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setMentionIdx((i) => (i + 1) % mentionCandidates.length);
+                return;
+              }
+              if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setMentionIdx((i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length);
+                return;
+              }
+              if ((e.key === 'Enter' || e.key === 'Tab') && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                const picked = mentionCandidates[mentionIdx];
+                if (picked) applyMentionPick(picked);
+                return;
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setMentionRange(null);
+                return;
+              }
+            }
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
-              onSend();
+              if (!isBusy) onSend();
             }
           }}
         />

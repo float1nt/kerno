@@ -315,6 +315,7 @@ pub fn spawn_agent_run(app: AppHandle, req: AgentRunRequest) -> Result<String> {
                     tx_ids: vec![],
                     op_count: 0,
                     affected_items: vec![],
+                    diffs: vec![],
                 },
             )),
             Err(_) => (
@@ -323,6 +324,7 @@ pub fn spawn_agent_run(app: AppHandle, req: AgentRunRequest) -> Result<String> {
                     tx_ids: vec![],
                     op_count: 0,
                     affected_items: vec![],
+                    diffs: vec![],
                 },
             ),
         };
