@@ -3,6 +3,7 @@ use base64::Engine as _;
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
@@ -343,30 +344,33 @@ pub fn get_database_row_options(
     }
 }
 
+fn extract_asset_names_from_str(serialized: &str, out: &mut HashSet<String>) {
+    let mut rest = serialized;
+    while let Some(pos) = rest.find("/api/assets/") {
+        let after = &rest[pos + "/api/assets/".len()..];
+        let end = after
+            .find(|c: char| matches!(c, '"' | '\'' | ')' | ' ' | '\\' | '\n' | '\r' | '<' | '>'))
+            .unwrap_or(after.len());
+        let candidate = &after[..end];
+        if is_safe_asset_filename(candidate) {
+            out.insert(candidate.to_string());
+        }
+        rest = &after[end..];
+    }
+}
+
 fn collect_referenced_asset_names(blocks: &[BlockRow]) -> Vec<String> {
     let mut names = HashSet::new();
     for b in blocks {
-        let serialized = b.content.to_string();
-        let mut rest = serialized.as_str();
-        while let Some(pos) = rest.find("/api/assets/") {
-            let after = &rest[pos + "/api/assets/".len()..];
-            let end = after
-                .find(|c: char| matches!(c, '"' | '\'' | ')' | ' ' | '\\' | '\n' | '\r' | '<' | '>'))
-                .unwrap_or(after.len());
-            let candidate = &after[..end];
-            if !candidate.is_empty()
-                && !candidate.contains('/')
-                && !candidate.contains('\\')
-                && !candidate.contains("..")
-            {
-                names.insert(candidate.to_string());
-            }
-            rest = &after[end..];
-        }
+        extract_asset_names_from_str(&b.content.to_string(), &mut names);
     }
     let mut out: Vec<String> = names.into_iter().collect();
     out.sort();
     out
+}
+
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 pub fn export_workspace_json(conn: &Connection, assets_dir: Option<&Path>) -> Result<Value> {
@@ -730,14 +734,71 @@ pub fn restore_workspace_json(
         .and_then(|v| v.as_array())
         .ok_or_else(|| anyhow!("拒绝恢复：缺少必需字段 assets 数组"))?;
 
-    // 1) 预先严格校验全部块、引用关系与附件，任何异常在打开写事务前直接拒绝
+    // 0) 拒绝明确带有 missing_assets 的不完整备份快照，防止静默丢图覆盖健康工作区
+    let declared_missing = payload
+        .get("missing_assets")
+        .or_else(|| backup_root.get("scope").and_then(|s| s.get("missing_assets")))
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+    let declared_missing_count = backup_root
+        .get("scope")
+        .and_then(|s| s.get("missing_assets_count"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    if declared_missing > 0 || declared_missing_count > 0 {
+        return Err(anyhow!(
+            "拒绝恢复：该备份快照不完整（记录了 {} 个缺失或超限附件），默认禁止覆盖现有工作区",
+            declared_missing.max(declared_missing_count as usize)
+        ));
+    }
+
+    // 1) 预先严格校验全部块必需字段、引用关系与附件，任何异常在打开写事务前直接拒绝
     let mut block_id_set: HashSet<String> = HashSet::with_capacity(raw_blocks.len());
+    let mut referenced_assets: HashSet<String> = HashSet::new();
     for (idx, b) in raw_blocks.iter().enumerate() {
         let id = b
             .get("id")
             .and_then(|v| v.as_str())
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| anyhow!("拒绝恢复：blocks[{}] 缺少有效 id", idx))?;
+        let block_type = b
+            .get("type")
+            .or_else(|| b.get("block_type"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| anyhow!("拒绝恢复：blocks[{}] ({}) 缺少有效 type", idx, id))?;
+        let _ = block_type;
+        let _page_id = b
+            .get("page_id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| anyhow!("拒绝恢复：blocks[{}] ({}) 缺少有效 page_id", idx, id))?;
+        match b.get("content") {
+            Some(Value::Object(_)) => {
+                extract_asset_names_from_str(&b["content"].to_string(), &mut referenced_assets);
+            }
+            Some(Value::String(s)) => {
+                let parsed: Value = serde_json::from_str(s).map_err(|e| {
+                    anyhow!("拒绝恢复：blocks[{}] ({}) 的 content JSON 无效：{}", idx, id, e)
+                })?;
+                if !parsed.is_object() {
+                    return Err(anyhow!(
+                        "拒绝恢复：blocks[{}] ({}) 的 content 必须是 JSON 对象",
+                        idx,
+                        id
+                    ));
+                }
+                extract_asset_names_from_str(s, &mut referenced_assets);
+            }
+            _ => {
+                return Err(anyhow!(
+                    "拒绝恢复：blocks[{}] ({}) 缺少有效 content 对象",
+                    idx,
+                    id
+                ));
+            }
+        }
         if !block_id_set.insert(id.to_string()) {
             return Err(anyhow!("拒绝恢复：blocks 中存在重复 id '{}'", id));
         }
@@ -854,9 +915,37 @@ pub fn restore_workspace_json(
                 bytes.len()
             ));
         }
+        // 对 Kerno 原生 SHA-256 哈希命名的附件校验内容摘要，防止损坏或被篡改的内容覆盖同名原件
+        if let Some(stem) = Path::new(fname).file_stem().and_then(|s| s.to_str()) {
+            if is_sha256_hex(stem) {
+                let mut hasher = Sha256::new();
+                hasher.update(&bytes);
+                let actual = format!("{:x}", hasher.finalize());
+                if actual != stem {
+                    return Err(anyhow!(
+                        "拒绝恢复：附件 '{}' 内容摘要不匹配（可能已损坏）",
+                        fname
+                    ));
+                }
+            }
+        }
         if seen_asset_names.insert(fname.to_string()) {
             decoded_assets.push((fname.to_string(), bytes));
         }
+    }
+
+    // 校验所有被块正文引用的附件均完整包含在 assets[] 中，防止残缺备份静默丢图
+    let mut missing_referenced: Vec<String> = referenced_assets
+        .into_iter()
+        .filter(|name| !seen_asset_names.contains(name))
+        .collect();
+    if !missing_referenced.is_empty() {
+        missing_referenced.sort();
+        return Err(anyhow!(
+            "拒绝恢复：备份缺少正文引用的 {} 个附件（{}），默认禁止覆盖现有工作区",
+            missing_referenced.len(),
+            missing_referenced.join(", ")
+        ));
     }
 
     // 2) 拓扑排序：先插入父块再插入子块，满足 blocks(parent_id) 外键约束

@@ -124,7 +124,11 @@ pub fn export_workspace_json(state: State<'_, AppState>) -> Result<Value, String
 pub async fn restore_workspace_json(
     window: tauri::Window,
     state: State<'_, AppState>,
+    agent_manager: State<'_, AgentManager>,
 ) -> Result<Option<Value>, String> {
+    if agent_manager.has_active_runs() {
+        return Err("当前有正在运行的 AI 任务，请先停止后再恢复备份".to_string());
+    }
     let default_dir = resolve_user_downloads_dir(&state.exports_dir);
     let Some(file) = rfd::AsyncFileDialog::new()
         .set_parent(&window)
@@ -136,6 +140,9 @@ pub async fn restore_workspace_json(
     else {
         return Ok(None);
     };
+    if agent_manager.has_active_runs() {
+        return Err("当前有正在运行的 AI 任务，请先停止后再恢复备份".to_string());
+    }
     let raw = std::fs::read_to_string(file.path()).map_err(|e| e.to_string())?;
     let parsed: Value = serde_json::from_str(&raw).map_err(|e| format!("JSON 解析失败: {}", e))?;
     let mut conn = state.write_conn.lock().map_err(|e| e.to_string())?;

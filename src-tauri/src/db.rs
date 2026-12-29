@@ -1784,13 +1784,86 @@ mod tests {
             let still_existing = crate::query_engine::load_page(&dst_conn, &existing_id).unwrap();
             assert_eq!(still_existing.page.plain_text, "EXISTING");
 
+            // 2a-2. 含 missing_assets（缺附件）的不完整备份默认必须拒绝覆盖
+            assert!(crate::query_engine::restore_workspace_json(
+                &mut dst_conn,
+                &dst_state.assets_dir,
+                &backup
+            )
+            .is_err());
+            assert_eq!(
+                crate::query_engine::load_page(&dst_conn, &existing_id)
+                    .unwrap()
+                    .page
+                    .plain_text,
+                "EXISTING"
+            );
+
+            // 2a-3. 仅含 id 的畸形块对象必须拒绝覆盖
+            let malformed_block = json!({
+                "schema_version": 2,
+                "blocks": [{ "id": "stub-only-id" }],
+                "property_defs": [],
+                "property_values": [],
+                "database_views": [],
+                "block_links": [],
+                "assets": []
+            });
+            assert!(crate::query_engine::restore_workspace_json(
+                &mut dst_conn,
+                &dst_state.assets_dir,
+                &malformed_block
+            )
+            .is_err());
+            assert_eq!(
+                crate::query_engine::load_page(&dst_conn, &existing_id)
+                    .unwrap()
+                    .page
+                    .plain_text,
+                "EXISTING"
+            );
+
+            // 构造一份完整无缺失附件的备份，用于测试后续损坏 Base64、SHA-256 篡改和附件目录不可写回滚
+            let mut clean_backup = backup.clone();
+            clean_backup["scope"]["missing_assets_count"] = json!(0);
+            clean_backup["scope"]["missing_assets"] = json!([]);
+            clean_backup["json_backup"]["missing_assets"] = json!([]);
+            clean_backup["json_backup"]["blocks"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|b| !b["content"].to_string().contains("ghost.bin"));
+
             // 2b. 损坏 Base64 附件必须报错并回滚，绝不静默跳过
-            let mut bad_b64 = backup.clone();
+            let mut bad_b64 = clean_backup.clone();
             bad_b64["json_backup"]["assets"][0]["data_base64"] = json!("!!!not-base64!!!");
             assert!(crate::query_engine::restore_workspace_json(
                 &mut dst_conn,
                 &dst_state.assets_dir,
                 &bad_b64
+            )
+            .is_err());
+            assert_eq!(
+                crate::query_engine::load_page(&dst_conn, &existing_id)
+                    .unwrap()
+                    .page
+                    .plain_text,
+                "EXISTING"
+            );
+
+            // 2b-2. 原生 SHA-256 命名附件被篡改内容（合法 Base64 但摘要不匹配）必须拒绝并保留原库
+            let mut tampered_sha = clean_backup.clone();
+            let fake_sha_name = format!("{}.png", "a".repeat(64));
+            tampered_sha["json_backup"]["assets"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({
+                    "filename": fake_sha_name,
+                    "data_base64": "AQ=="
+                }));
+            assert!(crate::query_engine::restore_workspace_json(
+                &mut dst_conn,
+                &dst_state.assets_dir,
+                &tampered_sha
             )
             .is_err());
             assert_eq!(
@@ -1807,7 +1880,7 @@ mod tests {
             assert!(crate::query_engine::restore_workspace_json(
                 &mut dst_conn,
                 &blocked_assets,
-                &backup
+                &clean_backup
             )
             .is_err());
             let after_blocked = crate::query_engine::load_page(&dst_conn, &existing_id).unwrap();

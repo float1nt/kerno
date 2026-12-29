@@ -462,9 +462,32 @@ test('Web exportDatabaseMarkdownDirectory exports UTC dates and copies reference
     const dbId = uuidv7();
     const rowId = uuidv7();
     const imgId = uuidv7();
-    const [r1, r2] = generateNKeysBetween(null, null, 2);
+    const rowTableId = uuidv7();
+    const normalPageId = uuidv7();
+    const pageTableId = uuidv7();
+    const [r1, r2, r3] = generateNKeysBetween(null, null, 3);
 
     fs.writeFileSync(path.join(ws.assetsDir, 'eta-diagram.png'), Buffer.from([137, 80, 78, 71]));
+
+    const sampleTableContent = {
+      inlineContent: {
+        type: 'tableContent',
+        rows: [
+          {
+            cells: [
+              [{ type: 'text', text: 'Fruit', styles: {} }],
+              [{ type: 'text', text: 'Price', styles: {} }],
+            ],
+          },
+          {
+            cells: [
+              [{ type: 'text', text: 'Kiwi', styles: {} }],
+              [{ type: 'text', text: '2345', styles: {} }],
+            ],
+          },
+        ],
+      },
+    };
 
     ws.mutation.applyOps([
       {
@@ -516,6 +539,39 @@ test('Web exportDatabaseMarkdownDirectory exports UTC dates and copies reference
         plain_text: '',
         mentions: [],
       },
+      {
+        op: 'upsert_block',
+        id: rowTableId,
+        parent_id: rowId,
+        page_id: rowId,
+        type: 'table',
+        rank: r3,
+        content: sampleTableContent,
+        plain_text: 'Fruit Price Kiwi 2345',
+        mentions: [],
+      },
+      {
+        op: 'upsert_block',
+        id: normalPageId,
+        parent_id: null,
+        page_id: normalPageId,
+        type: 'page',
+        rank: r2,
+        content: { title: '普通表格页' },
+        plain_text: '普通表格页',
+        mentions: [],
+      },
+      {
+        op: 'upsert_block',
+        id: pageTableId,
+        parent_id: normalPageId,
+        page_id: normalPageId,
+        type: 'table',
+        rank: r1,
+        content: sampleTableContent,
+        plain_text: 'Fruit Price Kiwi 2345',
+        mentions: [],
+      },
     ]);
 
     const exp = exportDatabaseMarkdownDirectory(
@@ -533,7 +589,21 @@ test('Web exportDatabaseMarkdownDirectory exports UTC dates and copies reference
 
     const rowMd = fs.readFileSync(path.join(exp.export_dir, '版本A.md'), 'utf-8');
     assert.ok(rowMd.includes('![架构图](./assets/eta-diagram.png)'));
+    assert.ok(rowMd.includes('| Fruit | Price |'));
+    assert.ok(rowMd.includes('| Kiwi | 2345 |'));
     assert.ok(fs.existsSync(path.join(exp.export_dir, 'assets', 'eta-diagram.png')));
+
+    const wsExp = exportMarkdownDirectory(
+      ws.db,
+      ws.query,
+      ws.assetsDir,
+      path.join(tmpDir, 'exports-ws'),
+    );
+    const pageRel = wsExp.files.find((f) => f.includes('普通表格页'));
+    assert.ok(pageRel);
+    const pageMd = fs.readFileSync(path.join(wsExp.export_dir, pageRel), 'utf-8');
+    assert.ok(pageMd.includes('| Fruit | Price |'));
+    assert.ok(pageMd.includes('| Kiwi | 2345 |'));
   } finally {
     ws.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

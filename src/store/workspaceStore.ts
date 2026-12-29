@@ -152,6 +152,7 @@ interface WorkspaceState {
   lastOpCount: number;
   toastMessage: string | null;
   flushHandlers: Record<string, () => Promise<void>>;
+  pendingCheckers: Record<string, () => boolean>;
   discardHandlers: Record<string, () => void>;
   editorActions: EditorActionHandle | null;
   activeBreadcrumb: BreadcrumbOverride | null;
@@ -220,7 +221,11 @@ interface WorkspaceState {
   setSaveStatus: (status: SaveStatus, opCount?: number, paneId?: PaneId) => void;
   bumpDbVersion: (dbId: string) => void;
   showToast: (msg: string) => void;
-  registerFlushHandler: (fn: (() => Promise<void>) | null, paneKey?: string) => void;
+  registerFlushHandler: (
+    fn: (() => Promise<void>) | null,
+    paneKey?: string,
+    hasPending?: () => boolean,
+  ) => void;
   registerDiscardHandler: (fn: (() => void) | null, paneKey?: string) => void;
   registerEditorActions: (actions: EditorActionHandle | null) => void;
   setActiveBreadcrumb: (crumb: BreadcrumbOverride | null) => void;
@@ -301,6 +306,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   lastOpCount: 0,
   toastMessage: null,
   flushHandlers: {},
+  pendingCheckers: {},
   discardHandlers: {},
   editorActions: null,
   activeBreadcrumb: null,
@@ -347,6 +353,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
     set({
       flushHandlers: {},
+      pendingCheckers: {},
       discardHandlers: {},
       paneSaveStatus: { primary: 'saved', secondary: 'saved' },
       saveStatus: 'saved',
@@ -378,6 +385,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         activeBreadcrumb: null,
         editorActions: null,
         flushHandlers: {},
+        pendingCheckers: {},
         discardHandlers: {},
         paneSaveStatus: { primary: 'saved', secondary: 'saved' },
         saveStatus: 'saved',
@@ -1072,7 +1080,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   async createPage(parentId = null) {
-    await get().flushActiveEditor();
+    if (!(await get().flushActiveEditor())) return '';
     const t = getMessages(get().locale);
     const siblings = get()
       .navItems.filter((n) => n.nav_parent_id === parentId)
@@ -1101,7 +1109,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   async createDatabase(parentId = null) {
-    await get().flushActiveEditor();
+    if (!(await get().flushActiveEditor())) return '';
     const t = getMessages(get().locale);
     const siblings = get()
       .navItems.filter((n) => n.nav_parent_id === parentId)
@@ -1358,6 +1366,23 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     await apiClient.applyOps([{ op: 'restore_block', id }]);
     await get().refreshNav();
     await get().refreshTrash();
+    const cur = get();
+    const restored = cur.navItems.find((n) => n.id === id);
+    const affectsPane = (pane: PaneId, pageId: string | null) => {
+      if (!pageId) return false;
+      const isTarget =
+        pageId === id ||
+        restored?.nav_parent_id === pageId ||
+        restored?.page_id === pageId;
+      if (!isTarget) return false;
+      const hasPending = Boolean(cur.pendingCheckers[pane]?.());
+      return cur.paneSaveStatus[pane] === 'saved' && !hasPending;
+    };
+    const reloadPrimary = affectsPane('primary', cur.primaryType === 'page' ? cur.primaryId : null);
+    const reloadSecondary = affectsPane(
+      'secondary',
+      cur.splitId && cur.splitType === 'page' ? cur.splitId : null,
+    );
     set((s) => {
       const liveIds = new Set(s.navItems.map((n) => n.id));
       const nextDeleted = new Set(s.deletedIds);
@@ -1365,10 +1390,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       for (const liveId of liveIds) nextDeleted.delete(liveId);
       return {
         deletedIds: nextDeleted,
-        pageReloadKey: s.pageReloadKey + 1,
+        pageReloadKey: reloadPrimary || reloadSecondary ? s.pageReloadKey + 1 : s.pageReloadKey,
         paneReloadKey: {
-          primary: s.paneReloadKey.primary + 1,
-          secondary: s.paneReloadKey.secondary + 1,
+          primary: s.paneReloadKey.primary + (reloadPrimary ? 1 : 0),
+          secondary: s.paneReloadKey.secondary + (reloadSecondary ? 1 : 0),
         },
       };
     });
@@ -1618,12 +1643,19 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }, 4000);
   },
 
-  registerFlushHandler(fn, paneKey = 'primary') {
+  registerFlushHandler(fn, paneKey = 'primary', hasPending) {
     set((s) => {
       const next = { ...s.flushHandlers };
-      if (fn) next[paneKey] = fn;
-      else delete next[paneKey];
-      return { flushHandlers: next };
+      const nextCheckers = { ...s.pendingCheckers };
+      if (fn) {
+        next[paneKey] = fn;
+        if (hasPending) nextCheckers[paneKey] = hasPending;
+        else delete nextCheckers[paneKey];
+      } else {
+        delete next[paneKey];
+        delete nextCheckers[paneKey];
+      }
+      return { flushHandlers: next, pendingCheckers: nextCheckers };
     });
   },
 
@@ -1645,16 +1677,39 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   async flushActiveEditor() {
-    const handlers = Object.values(get().flushHandlers);
-    if (handlers.length === 0) return true;
-    const results = await Promise.allSettled(handlers.map((fn) => fn()));
-    const failed = results.find((r) => r.status === 'rejected');
-    if (failed) {
+    const MAX_CONVERGENCE_PASSES = 6;
+    for (let pass = 0; pass < MAX_CONVERGENCE_PASSES; pass++) {
+      const handlers = Object.values(get().flushHandlers);
+      if (handlers.length === 0) return true;
+      const results = await Promise.allSettled(handlers.map((fn) => fn()));
+      const failed = results.find((r) => r.status === 'rejected');
+      if (failed) {
+        const st = get();
+        st.showToast(getMessages(st.locale).statusError);
+        return false;
+      }
+
+      // 分屏下如果某侧写盘较慢，等待期间另一侧可能又产生了新编辑，必须确认全部窗格收敛后再放行
       const st = get();
-      st.showToast(getMessages(st.locale).statusError);
-      return false;
+      const anyCheckerPending = Object.values(st.pendingCheckers).some((check) => {
+        try {
+          return check();
+        } catch {
+          return false;
+        }
+      });
+      const activePaneKeys: PaneId[] = st.splitId ? ['primary', 'secondary'] : ['primary'];
+      const anyPaneBusy = activePaneKeys.some(
+        (p) => st.paneSaveStatus[p] === 'dirty' || st.paneSaveStatus[p] === 'saving',
+      );
+      if (!anyCheckerPending && !anyPaneBusy) {
+        return true;
+      }
     }
-    return true;
+
+    const st = get();
+    st.showToast(getMessages(st.locale).statusError);
+    return false;
   },
 
   async handleExternalChange(payload) {

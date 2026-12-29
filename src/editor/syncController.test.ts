@@ -415,3 +415,233 @@ test('setLocale aborts on save failure and resetAfterWorkspaceRestore clears sta
     useWorkspaceStore.setState({ showToast: origShowToast });
   }
 });
+
+test('removing a failed inline database prunes orphaned property_defs/views while keeping surviving ones', async () => {
+  let blocks: EditorBlockLike[] = [
+    {
+      id: 'db-deleted',
+      type: 'inlineDatabase',
+      props: { title: '待删除库', icon: '🗂️' },
+      content: [],
+      children: [],
+    },
+    {
+      id: 'db-kept',
+      type: 'inlineDatabase',
+      props: { title: '保留库', icon: '🗂️' },
+      content: [],
+      children: [],
+    },
+  ];
+  const extraOps = [
+    {
+      op: 'upsert_property_def' as const,
+      id: 'p-del',
+      db_id: 'db-deleted',
+      name: '状态',
+      prop_type: 'select' as const,
+      config: { options: [] },
+      rank: 'a0',
+    },
+    {
+      op: 'upsert_view' as const,
+      id: 'v-del',
+      db_id: 'db-deleted',
+      name: '默认视图',
+      view_type: 'table' as const,
+      config: {},
+      rank: 'a0',
+    },
+    {
+      op: 'upsert_property_def' as const,
+      id: 'p-kept',
+      db_id: 'db-kept',
+      name: '状态',
+      prop_type: 'select' as const,
+      config: { options: [] },
+      rank: 'a0',
+    },
+  ];
+
+  let shouldFail = true;
+  const committedOps: Array<{ op: string; id?: string; db_id?: string }> = [];
+  const controller = new PageSyncController(
+    'page-orphan-prune',
+    new Map<string, BlockSnap>(),
+    () => blocks,
+    () => {},
+    undefined,
+    async (ops) => {
+      if (shouldFail) throw new Error('SQLITE_BUSY');
+      for (const o of ops) {
+        committedOps.push({
+          op: o.op,
+          id: 'id' in o ? o.id : undefined,
+          db_id: 'db_id' in o ? o.db_id : undefined,
+        });
+      }
+    },
+  );
+
+  controller.markDirty();
+  await assert.rejects(() => controller.flush(extraOps), /SQLITE_BUSY/);
+
+  // 首次失败后删除 db-deleted，同时新增一个普通段落，并保留 db-kept
+  blocks = [
+    blocks[1],
+    makeParagraph('p-after', '后续正常正文'),
+  ];
+  controller.markDirty();
+  shouldFail = false;
+  await controller.flush();
+
+  assert.equal(controller.hasPendingChanges(), false);
+  // 已删除的 db-deleted 的字段与视图必须被清理，不得触发外键错误
+  assert.equal(
+    committedOps.some((o) => o.db_id === 'db-deleted'),
+    false,
+  );
+  // 保留库和后续普通段落必须完整落盘
+  assert.equal(
+    committedOps.some((o) => o.op === 'upsert_block' && o.id === 'p-after'),
+    true,
+  );
+  assert.equal(
+    committedOps.some((o) => o.op === 'upsert_property_def' && o.db_id === 'db-kept'),
+    true,
+  );
+  controller.dispose();
+});
+
+test('split flushActiveEditor converges when left pane receives new edits while right pane is saving, and unrelated restoreItem preserves dirty pane', async () => {
+  const { useWorkspaceStore } = await import('../store/workspaceStore.ts');
+
+  let leftBlocks: EditorBlockLike[] = [];
+  let rightBlocks: EditorBlockLike[] = [makeParagraph('r1', '右屏待写')];
+  const savedLeft: string[] = [];
+  let releaseRight!: () => void;
+  let rightStarted!: () => void;
+  const rightStartedPromise = new Promise<void>((r) => {
+    rightStarted = r;
+  });
+
+  const leftCtrl = new PageSyncController(
+    'page-A',
+    new Map<string, BlockSnap>(),
+    () => leftBlocks,
+    (s) => useWorkspaceStore.getState().setSaveStatus(s, undefined, 'primary'),
+    undefined,
+    async (ops) => {
+      for (const o of ops) {
+        if (o.op === 'upsert_block') savedLeft.push(o.plain_text);
+      }
+    },
+  );
+  const rightCtrl = new PageSyncController(
+    'page-B',
+    new Map<string, BlockSnap>(),
+    () => rightBlocks,
+    (s) => useWorkspaceStore.getState().setSaveStatus(s, undefined, 'secondary'),
+    undefined,
+    async () => {
+      rightStarted();
+      await new Promise<void>((r) => {
+        releaseRight = r;
+      });
+    },
+  );
+
+  useWorkspaceStore.setState({
+    primaryId: 'page-A',
+    primaryType: 'page',
+    splitId: 'page-B',
+    splitType: 'page',
+    focusedPane: 'primary',
+    activeId: 'page-A',
+    activeType: 'page',
+    paneSaveStatus: { primary: 'saved', secondary: 'dirty' },
+    paneReloadKey: { primary: 0, secondary: 0 },
+    pageReloadKey: 0,
+    flushHandlers: {},
+    pendingCheckers: {},
+  });
+
+  useWorkspaceStore.getState().registerFlushHandler(
+    () => leftCtrl.flush(),
+    'primary',
+    () => leftCtrl.hasPendingChanges(),
+  );
+  useWorkspaceStore.getState().registerFlushHandler(
+    () => rightCtrl.flush(),
+    'secondary',
+    () => rightCtrl.hasPendingChanges(),
+  );
+
+  rightCtrl.markDirty();
+  const flushPromise = useWorkspaceStore.getState().flushActiveEditor();
+  await rightStartedPromise;
+
+  // 右屏保存期间，用户在左屏 A 输入新文字
+  leftBlocks = [makeParagraph('l1', '等待期间左屏新输入')];
+  leftCtrl.markDirty();
+
+  releaseRight();
+  const ok = await flushPromise;
+  assert.equal(ok, true);
+  assert.equal(leftCtrl.hasPendingChanges(), false);
+  assert.deepEqual(savedLeft, ['等待期间左屏新输入']);
+
+  // 验证回收站恢复无关页面时，绝不会强刷已有未保存草稿的左屏编辑器
+  const { apiClient } = await import('../api/client.ts');
+  const origApplyOps = apiClient.applyOps;
+  const origRefreshNav = useWorkspaceStore.getState().refreshNav;
+  const origRefreshTrash = useWorkspaceStore.getState().refreshTrash;
+  useWorkspaceStore.setState({
+    paneSaveStatus: { primary: 'dirty', secondary: 'saved' },
+    paneReloadKey: { primary: 0, secondary: 0 },
+    pageReloadKey: 0,
+    navItems: [
+      { id: 'page-A', title: 'A', icon: 'icon:file-text', type: 'page', parent_id: null, nav_parent_id: null, page_id: 'page-A', rank: 'a0', updated_at: 1000 },
+      { id: 'unrelated-page', title: '无关页', icon: 'icon:file-text', type: 'page', parent_id: null, nav_parent_id: null, page_id: 'unrelated-page', rank: 'a1', updated_at: 1000 },
+    ],
+    refreshNav: async () => {},
+    refreshTrash: async () => {},
+  });
+  (apiClient as { applyOps: typeof origApplyOps }).applyOps = async () => ({
+    tx_id: 't1',
+    hlc: 'h1',
+    op_count: 1,
+    affected_block_ids: [],
+  });
+  try {
+    await useWorkspaceStore.getState().restoreItem('unrelated-page');
+    assert.equal(useWorkspaceStore.getState().paneReloadKey.primary, 0);
+    assert.equal(useWorkspaceStore.getState().paneReloadKey.secondary, 0);
+  } finally {
+    (apiClient as { applyOps: typeof origApplyOps }).applyOps = origApplyOps;
+    useWorkspaceStore.setState({ refreshNav: origRefreshNav, refreshTrash: origRefreshTrash });
+  }
+
+  // 验证保存失败时 createPage / createDatabase 不得继续创建记录
+  useWorkspaceStore.setState({
+    flushHandlers: {
+      primary: async () => {
+        throw new Error('WRITE_BLOCKED');
+      },
+    },
+    pendingCheckers: {},
+  });
+  const origShowToast = useWorkspaceStore.getState().showToast;
+  useWorkspaceStore.setState({ showToast: () => {} });
+  try {
+    const newPageId = await useWorkspaceStore.getState().createPage(null);
+    const newDbId = await useWorkspaceStore.getState().createDatabase(null);
+    assert.equal(newPageId, '');
+    assert.equal(newDbId, '');
+  } finally {
+    useWorkspaceStore.setState({ showToast: origShowToast });
+  }
+
+  leftCtrl.dispose();
+  rightCtrl.dispose();
+});

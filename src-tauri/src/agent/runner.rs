@@ -46,6 +46,13 @@ impl AgentManager {
         }
     }
 
+    pub fn has_active_runs(&self) -> bool {
+        self.jobs
+            .lock()
+            .map(|map| !map.is_empty())
+            .unwrap_or(false)
+    }
+
     pub fn cancel(&self, run_id: &str) -> Result<bool> {
         let job = {
             let map = self.jobs.lock().map_err(|e| anyhow!(e.to_string()))?;

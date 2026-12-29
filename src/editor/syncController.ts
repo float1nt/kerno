@@ -129,6 +129,16 @@ export class PageSyncController {
       this.baseline,
       this.recentlyDeletedContainers,
     );
+    // 清理孤儿内嵌数据库 schema 操作：若某个内嵌数据库首次新建失败后被用户删掉/撤回，
+    // 它既不在 baseline（未落库）也不在 nextBaseline（已从文档移除），继续发它的字段/视图会触发外键错误卡死整页保存
+    if (this.pendingExtraOps.length > 0) {
+      this.pendingExtraOps = this.pendingExtraOps.filter((op) => {
+        if (op.op === 'upsert_property_def' || op.op === 'upsert_view') {
+          return this.baseline.has(op.db_id) || nextBaseline.has(op.db_id);
+        }
+        return true;
+      });
+    }
     const extraBatchCount = this.pendingExtraOps.length;
     const extraOps = extraBatchCount > 0 ? this.pendingExtraOps.slice(0, extraBatchCount) : [];
     const ops = extraOps.length > 0 ? [...diffOps, ...extraOps] : diffOps;

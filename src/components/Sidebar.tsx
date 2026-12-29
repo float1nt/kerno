@@ -175,7 +175,7 @@ export function Sidebar() {
     if (!fileList || fileList.length === 0) return;
     setBusyAction(true);
     try {
-      await flushActiveEditor();
+      if (!(await flushActiveEditor())) return;
       const mdFiles: MarkdownImportFile[] = [];
       const assets: MarkdownImportAsset[] = [];
 

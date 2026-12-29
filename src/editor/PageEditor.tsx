@@ -634,18 +634,24 @@ function InnerBlockNoteEditor({
       controller.dispose();
     }, paneId);
 
-    registerFlushHandler(async () => {
-      if (useWorkspaceStore.getState().deletedIds.has(page.id)) {
-        if (titleTimerRef.current !== null) {
-          window.clearTimeout(titleTimerRef.current);
-          titleTimerRef.current = null;
+    registerFlushHandler(
+      async () => {
+        if (useWorkspaceStore.getState().deletedIds.has(page.id)) {
+          if (titleTimerRef.current !== null) {
+            window.clearTimeout(titleTimerRef.current);
+            titleTimerRef.current = null;
+          }
+          pendingMetaRef.current = null;
+          return;
         }
-        pendingMetaRef.current = null;
-        return;
-      }
-      await flushTitleNow(true);
-      await controller.flush();
-    }, paneId);
+        await flushTitleNow(true);
+        await controller.flush();
+      },
+      paneId,
+      () =>
+        !useWorkspaceStore.getState().deletedIds.has(page.id) &&
+        Boolean(pendingMetaRef.current || titleInFlightRef.current || controller.hasPendingChanges()),
+    );
 
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       if (pendingMetaRef.current || titleInFlightRef.current || controller.hasPendingChanges()) {

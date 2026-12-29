@@ -47,6 +47,51 @@ function assertInsideRoot(rootDir: string, targetPath: string): string {
 // 一、真实 Markdown 目录树导出
 // ============================================================
 
+function renderTableBlockMarkdown(
+  content: Record<string, unknown>,
+  renderInline: (inlineContent: unknown) => string,
+  outLines: string[],
+): void {
+  const ic = content.inlineContent as { type?: string; rows?: unknown } | undefined;
+  const tc = content.tableContent as { rows?: unknown } | undefined;
+  const rows =
+    ic && ic.type === 'tableContent' && Array.isArray(ic.rows)
+      ? ic.rows
+      : tc && Array.isArray(tc.rows)
+        ? tc.rows
+        : null;
+  if (!rows || rows.length === 0) return;
+
+  const escCell = (s: string) => s.replace(/\|/g, '\\|').replace(/\n/g, ' ');
+  const renderedRows: string[][] = [];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const cells = Array.isArray((row as { cells?: unknown }).cells)
+      ? ((row as { cells: unknown[] }).cells)
+      : [];
+    renderedRows.push(
+      cells.map((cell) => {
+        if (Array.isArray(cell)) return escCell(renderInline(cell));
+        if (cell && typeof cell === 'object' && 'content' in cell) {
+          return escCell(renderInline((cell as { content?: unknown }).content));
+        }
+        return '';
+      }),
+    );
+  }
+  const colCount = renderedRows.reduce((max, r) => Math.max(max, r.length), 0);
+  if (colCount === 0) return;
+  for (let i = 0; i < renderedRows.length; i++) {
+    const padded = [...renderedRows[i]];
+    while (padded.length < colCount) padded.push('');
+    outLines.push(`| ${padded.join(' | ')} |`);
+    if (i === 0) {
+      outLines.push(`| ${Array.from({ length: colCount }, () => '---').join(' | ')} |`);
+    }
+  }
+  outLines.push('');
+}
+
 export function exportDatabaseMarkdownDirectory(
   db: DatabaseSync,
   query: QueryEngine,
@@ -185,6 +230,14 @@ export function exportDatabaseMarkdownDirectory(
             bodyLines.push(`${indent}![${props.caption || ''}](${relUrl})`);
             bodyLines.push('');
           }
+          continue;
+        }
+        if (blk.type === 'table') {
+          renderTableBlockMarkdown(
+            blk.content as Record<string, unknown>,
+            (ic) => renderInline(ic, abs),
+            bodyLines,
+          );
           continue;
         }
         const inlineMd =
@@ -576,6 +629,14 @@ export function exportMarkdownDirectory(
           }
           continue;
         }
+        if (blk.type === 'table') {
+          renderTableBlockMarkdown(
+            blk.content as Record<string, unknown>,
+            (ic) => renderInline(ic, absPath),
+            lines,
+          );
+          continue;
+        }
 
         const inlineMd =
           c.inlineContent !== undefined ? renderInline(c.inlineContent, absPath) : blk.plain_text;
@@ -595,6 +656,11 @@ export function exportMarkdownDirectory(
           lines.push(`${indent}\`\`\`${lang}`, blk.plain_text, `${indent}\`\`\``, '');
         } else if (blk.type === 'quote') {
           lines.push(`${indent}> ${inlineMd}`, '');
+        } else if (blk.type === 'toggle') {
+          lines.push(`${indent}<details><summary>${inlineMd}</summary>`, '');
+          renderBlocks(blk.id, depth);
+          lines.push(`${indent}</details>`, '');
+          continue;
         } else if (blk.type === 'math') {
           const latex = String(c.props?.latex || blk.plain_text || '').trim();
           if (latex) {
