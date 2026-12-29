@@ -645,3 +645,31 @@ test('split flushActiveEditor converges when left pane receives new edits while 
   leftCtrl.dispose();
   rightCtrl.dispose();
 });
+
+test('navigateToBlock sets pendingBlockAnchor for search/backlink jump and clears cleanly', async () => {
+  const { useWorkspaceStore } = await import('../store/workspaceStore.ts');
+
+  useWorkspaceStore.setState({
+    navItems: [
+      { id: 'page-long', title: '长文', icon: 'icon:file-text', type: 'page', parent_id: null, nav_parent_id: null, page_id: 'page-long', rank: 'a0', updated_at: 1000 },
+    ],
+    primaryId: null,
+    activeId: null,
+    splitId: null,
+    tabs: [],
+    deletedIds: new Set(),
+    flushHandlers: {},
+    pendingCheckers: {},
+    pendingBlockAnchor: null,
+  });
+
+  await useWorkspaceStore.getState().navigateToBlock('page-long', 'blk-65', 'page');
+  const st = useWorkspaceStore.getState();
+  assert.equal(st.activeId, 'page-long');
+  assert.equal(st.pendingBlockAnchor?.pageId, 'page-long');
+  assert.equal(st.pendingBlockAnchor?.blockId, 'blk-65');
+
+  const nonce = st.pendingBlockAnchor!.nonce;
+  useWorkspaceStore.getState().clearPendingBlockAnchor(nonce);
+  assert.equal(useWorkspaceStore.getState().pendingBlockAnchor, null);
+});

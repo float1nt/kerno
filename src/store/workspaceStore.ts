@@ -104,6 +104,13 @@ export interface EditorActionHandle {
   redo: () => void;
   canUndo: boolean;
   canRedo: boolean;
+  replaceSelection?: (originalText: string, replacementMd: string) => boolean;
+}
+
+export interface PendingBlockAnchor {
+  pageId: string;
+  blockId: string;
+  nonce: number;
 }
 
 interface WorkspaceState {
@@ -125,6 +132,7 @@ interface WorkspaceState {
   deletedIds: Set<string>;
   pageReloadKey: number;
   paneReloadKey: Record<PaneId, number>;
+  pendingBlockAnchor: PendingBlockAnchor | null;
   dbVersionMap: Record<string, number>;
   trashItems: TrashItem[];
   searchOpen: boolean;
@@ -163,6 +171,8 @@ interface WorkspaceState {
   refreshNav: () => Promise<void>;
   refreshTrash: () => Promise<void>;
   selectItem: (id: string, type?: 'page' | 'database') => Promise<void>;
+  navigateToBlock: (pageId: string, blockId: string, type?: 'page' | 'database') => Promise<void>;
+  clearPendingBlockAnchor: (nonce: number) => void;
   openTab: (
     id: string,
     type?: 'page' | 'database',
@@ -276,6 +286,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   deletedIds: new Set<string>(),
   pageReloadKey: 0,
   paneReloadKey: { primary: 0, secondary: 0 },
+  pendingBlockAnchor: null,
   dbVersionMap: {},
   trashItems: [],
   searchOpen: false,
@@ -390,6 +401,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         paneSaveStatus: { primary: 'saved', secondary: 'saved' },
         saveStatus: 'saved',
         pageReloadKey: s.pageReloadKey + 1,
+        pendingBlockAnchor: null,
         paneReloadKey: {
           primary: (s.paneReloadKey.primary ?? 0) + 1,
           secondary: (s.paneReloadKey.secondary ?? 0) + 1,
@@ -428,6 +440,20 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   async selectItem(id, explicitType) {
     await get().openTab(id, explicitType);
+  },
+
+  async navigateToBlock(pageId, blockId, explicitType) {
+    const nonce = Date.now() + Math.random();
+    if (blockId && blockId !== pageId) {
+      set({ pendingBlockAnchor: { pageId, blockId, nonce } });
+    } else {
+      set({ pendingBlockAnchor: null });
+    }
+    await get().openTab(pageId, explicitType);
+  },
+
+  clearPendingBlockAnchor(nonce) {
+    set((s) => (s.pendingBlockAnchor?.nonce === nonce ? { pendingBlockAnchor: null } : {}));
   },
 
   async openTab(id, explicitType, opts) {
@@ -1258,6 +1284,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (reloadPrimary || reloadSecondary) {
       set((s) => ({
         pageReloadKey: s.pageReloadKey + 1,
+        pendingBlockAnchor: null,
         paneReloadKey: {
           primary: s.paneReloadKey.primary + (reloadPrimary ? 1 : 0),
           secondary: s.paneReloadKey.secondary + (reloadSecondary ? 1 : 0),

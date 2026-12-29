@@ -11,6 +11,7 @@ export function SearchModal() {
   const open = useWorkspaceStore((s) => s.searchOpen);
   const setOpen = useWorkspaceStore((s) => s.setSearchOpen);
   const selectItem = useWorkspaceStore((s) => s.selectItem);
+  const navigateToBlock = useWorkspaceStore((s) => s.navigateToBlock);
   const { t } = useI18n();
 
   const [query, setQuery] = useState('');
@@ -66,7 +67,11 @@ export function SearchModal() {
 
   const choose = (hit: SearchHit) => {
     const type = hit.block_type === 'database' ? 'database' : 'page';
-    void selectItem(hit.page_id, type);
+    if (hit.block_id && hit.block_id !== hit.page_id) {
+      void navigateToBlock(hit.page_id, hit.block_id, type);
+    } else {
+      void selectItem(hit.page_id, type);
+    }
     setOpen(false);
   };
 
