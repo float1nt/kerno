@@ -224,7 +224,10 @@ function InnerBlockNoteEditor({
     language: string;
     selectEl: HTMLSelectElement;
   } | null>(null);
-  const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null);
+  const [lightboxGallery, setLightboxGallery] = useState<{
+    images: LightboxImage[];
+    index: number;
+  } | null>(null);
   const [headings, setHeadings] = useState<Array<{ id: string; level: number; text: string }>>([]);
   const [docStats, setDocStats] = useState<{ chars: number; minutes: number }>({ chars: 0, minutes: 1 });
 
@@ -390,19 +393,40 @@ function InnerBlockNoteEditor({
       e.preventDefault();
       e.stopPropagation();
 
-      const blockOuter = imgEl.closest('.bn-block-outer') as HTMLElement | null;
-      const blockId = blockOuter?.getAttribute('data-id');
-      const block = blockId
-        ? (editor.getBlock(blockId) as { props?: { caption?: string; name?: string } } | undefined)
-        : undefined;
-      const caption = block?.props?.caption || imgEl.alt || block?.props?.name || '';
+      // 收集当前页面全部图片（按文档阅读顺序），支持在灯箱中左右快速切换上一张/下一张
+      const allImgEls = Array.from(
+        surface.querySelectorAll<HTMLImageElement>(
+          '.bn-block-content[data-content-type="image"] img, .bn-visual-media',
+        ),
+      ).filter((el) => el.tagName === 'IMG' && Boolean(el.currentSrc || el.src));
 
-      setLightboxImage({
-        src: imgEl.currentSrc || imgEl.src,
-        caption,
-        naturalWidth: imgEl.naturalWidth || imgEl.clientWidth,
-        naturalHeight: imgEl.naturalHeight || imgEl.clientHeight,
-      });
+      const toLightboxItem = (el: HTMLImageElement): LightboxImage => {
+        const blockOuter = el.closest('.bn-block-outer') as HTMLElement | null;
+        const blockId = blockOuter?.getAttribute('data-id');
+        const block = blockId
+          ? (editor.getBlock(blockId) as { props?: { caption?: string; name?: string } } | undefined)
+          : undefined;
+        const caption = block?.props?.caption || el.alt || block?.props?.name || '';
+        return {
+          src: el.currentSrc || el.src,
+          caption,
+          naturalWidth: el.naturalWidth || el.clientWidth,
+          naturalHeight: el.naturalHeight || el.clientHeight,
+        };
+      };
+
+      const clickedIdx = allImgEls.indexOf(imgEl);
+      if (clickedIdx >= 0) {
+        setLightboxGallery({
+          images: allImgEls.map(toLightboxItem),
+          index: clickedIdx,
+        });
+      } else {
+        setLightboxGallery({
+          images: [toLightboxItem(imgEl)],
+          index: 0,
+        });
+      }
     };
 
     surface.addEventListener('mousedown', handleCodeSelectIntercept, true);
@@ -1530,8 +1554,12 @@ function InnerBlockNoteEditor({
         />
 
         <ImageLightbox
-          image={lightboxImage}
-          onClose={() => setLightboxImage(null)}
+          images={lightboxGallery?.images ?? []}
+          currentIndex={lightboxGallery?.index ?? 0}
+          onNavigate={(nextIndex) =>
+            setLightboxGallery((prev) => (prev ? { ...prev, index: nextIndex } : null))
+          }
+          onClose={() => setLightboxGallery(null)}
         />
 
         {/* 双向链接（Backlinks）面板 */}

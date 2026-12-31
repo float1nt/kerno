@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { ChevronLeft, ChevronRight, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { useI18n } from '../i18n';
 
 export interface LightboxImage {
@@ -11,15 +11,29 @@ export interface LightboxImage {
 }
 
 interface ImageLightboxProps {
-  image: LightboxImage | null;
+  images: LightboxImage[];
+  currentIndex: number;
+  onNavigate: (nextIndex: number) => void;
   onClose: () => void;
 }
 
-const MIN_SCALE = 0.5;
-const MAX_SCALE = 4;
+const MIN_SCALE = 0.25;
+const MAX_SCALE = 5;
 
-export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
+export function ImageLightbox({
+  images,
+  currentIndex,
+  onNavigate,
+  onClose,
+}: ImageLightboxProps) {
   const { locale } = useI18n();
+  const image = images.length > 0 && currentIndex >= 0 && currentIndex < images.length
+    ? images[currentIndex]
+    : null;
+  const hasGallery = images.length > 1;
+  const canPrev = hasGallery && currentIndex > 0;
+  const canNext = hasGallery && currentIndex < images.length - 1;
+
   const [scale, setScale] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
@@ -49,7 +63,7 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
     originY: 0,
   });
 
-  // 打开新图时重置缩放与平移
+  // 打开或切换图片时重置缩放与平移
   useEffect(() => {
     if (!image) return;
     setScale(1);
@@ -59,7 +73,7 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
       w: image.naturalWidth && image.naturalWidth > 0 ? image.naturalWidth : 960,
       h: image.naturalHeight && image.naturalHeight > 0 ? image.naturalHeight : 640,
     });
-  }, [image]);
+  }, [image?.src, currentIndex]);
 
   useEffect(() => {
     if (!image) return;
@@ -79,14 +93,18 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
 
   const zoomBy = useCallback(
     (delta: number) => {
-      setScale((prev) => {
-        const next = clampScale(prev + delta);
-        if (next <= 1) setPan({ x: 0, y: 0 });
-        return next;
-      });
+      setScale((prev) => clampScale(prev + delta));
     },
     [clampScale],
   );
+
+  const goPrev = useCallback(() => {
+    if (canPrev) onNavigate(currentIndex - 1);
+  }, [canPrev, currentIndex, onNavigate]);
+
+  const goNext = useCallback(() => {
+    if (canNext) onNavigate(currentIndex + 1);
+  }, [canNext, currentIndex, onNavigate]);
 
   useEffect(() => {
     if (!image) return;
@@ -95,6 +113,14 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
         e.preventDefault();
         e.stopPropagation();
         onClose();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        e.stopPropagation();
+        goPrev();
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        e.stopPropagation();
+        goNext();
       } else if (e.key === '+' || e.key === '=') {
         e.preventDefault();
         zoomBy(0.25);
@@ -108,7 +134,7 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [image, onClose, zoomBy, resetView]);
+  }, [image, onClose, zoomBy, resetView, goPrev, goNext]);
 
   useEffect(() => {
     const el = backdropRef.current;
@@ -116,11 +142,7 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const factor = e.deltaY < 0 ? 1.12 : 0.89;
-      setScale((prev) => {
-        const next = clampScale(prev * factor);
-        if (next <= 1) setPan({ x: 0, y: 0 });
-        return next;
-      });
+      setScale((prev) => clampScale(prev * factor));
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
@@ -130,17 +152,17 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
 
   const isSvg =
     /\.svg(\?|$)/i.test(image.src) || image.src.startsWith('data:image/svg+xml');
-  const maxW = Math.max(320, viewport.w * 0.9);
+  const maxW = Math.max(320, viewport.w * (hasGallery ? 0.84 : 0.9));
   const maxH = Math.max(240, viewport.h * 0.8);
   const baseRatio = isSvg
     ? Math.min(maxW / naturalSize.w, maxH / naturalSize.h, 2)
     : Math.min(maxW / naturalSize.w, maxH / naturalSize.h, 1);
   const displayW = Math.max(120, Math.round(naturalSize.w * baseRatio * scale));
   const displayH = Math.max(80, Math.round(naturalSize.h * baseRatio * scale));
-  const canPan = scale > 1 || displayW > viewport.w - 48 || displayH > viewport.h - 120;
 
+  // 任意缩放比例下均可自由拖拽平移
   const handlePointerDown = (e: React.PointerEvent<HTMLImageElement>) => {
-    if (!canPan || e.button !== 0) return;
+    if (e.button !== 0) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
     dragRef.current = {
@@ -174,15 +196,16 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
     setDragging(false);
+    if (dragRef.current.moved) {
+      window.setTimeout(() => {
+        dragRef.current.moved = false;
+      }, 0);
+    }
   };
 
   const handleDoubleClickImage = (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (Math.abs(scale - 1) < 0.05) {
-      setScale(2);
-    } else {
-      resetView();
-    }
+    onClose();
   };
 
   return createPortal(
@@ -203,6 +226,11 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
       }}
     >
       <div className="kerno-lightbox-topbar" onClick={(e) => e.stopPropagation()}>
+        {hasGallery && (
+          <span className="kerno-lightbox-counter">
+            {currentIndex + 1} / {images.length}
+          </span>
+        )}
         <div className="kerno-lightbox-caption" title={image.caption || ''}>
           {image.caption || (locale === 'zh' ? '图片预览' : 'Image Preview')}
         </div>
@@ -254,6 +282,37 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
         </div>
       </div>
 
+      {hasGallery && (
+        <>
+          <button
+            type="button"
+            className="kerno-lightbox-nav is-prev"
+            disabled={!canPrev}
+            title={locale === 'zh' ? '上一张 (←)' : 'Previous (←)'}
+            aria-label={locale === 'zh' ? '上一张' : 'Previous image'}
+            onClick={(e) => {
+              e.stopPropagation();
+              goPrev();
+            }}
+          >
+            <ChevronLeft size={22} />
+          </button>
+          <button
+            type="button"
+            className="kerno-lightbox-nav is-next"
+            disabled={!canNext}
+            title={locale === 'zh' ? '下一张 (→)' : 'Next (→)'}
+            aria-label={locale === 'zh' ? '下一张' : 'Next image'}
+            onClick={(e) => {
+              e.stopPropagation();
+              goNext();
+            }}
+          >
+            <ChevronRight size={22} />
+          </button>
+        </>
+      )}
+
       <div
         className="kerno-lightbox-stage"
         onClick={(e) => {
@@ -265,12 +324,17 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
             onClose();
           }
         }}
+        onDoubleClick={(e) => {
+          if (e.target === e.currentTarget) {
+            onClose();
+          }
+        }}
       >
         <img
           src={image.src}
           alt={image.caption || ''}
           draggable={false}
-          className={`kerno-lightbox-img ${canPan ? (dragging ? 'dragging' : 'pannable') : ''}`}
+          className={`kerno-lightbox-img ${dragging ? 'dragging' : 'pannable'}`}
           style={{
             width: `${displayW}px`,
             height: `${displayH}px`,
@@ -291,9 +355,13 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
       </div>
 
       <div className="kerno-lightbox-hint" onClick={(e) => e.stopPropagation()}>
-        {locale === 'zh'
-          ? '双击放大/还原 · 滚轮缩放 · 放大后拖拽平移 · Esc 关闭'
-          : 'Double-click to zoom · Scroll to zoom · Drag to pan · Esc to close'}
+        {hasGallery
+          ? locale === 'zh'
+            ? '双击关闭 · 拖拽平移 · 滚轮缩放 · ← / → 切换图片 · Esc 关闭'
+            : 'Double-click to close · Drag to pan · Scroll to zoom · ← / → navigate · Esc'
+          : locale === 'zh'
+            ? '双击关闭 · 拖拽平移 · 滚轮缩放 · Esc 关闭'
+            : 'Double-click to close · Drag to pan · Scroll to zoom · Esc'}
       </div>
     </div>,
     document.body,
